@@ -15,6 +15,7 @@ import com.deutsch.vocab.R
 import com.deutsch.vocab.data.PackRepository
 import com.deutsch.vocab.data.Word
 import com.deutsch.vocab.data.WordStatus
+import com.deutsch.vocab.data.WordTextEdit
 import java.io.File
 
 data class QuizOption(
@@ -47,7 +48,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
     private var sfxPlayer: MediaPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    var level by mutableStateOf("A1")
+    var packId by mutableStateOf("")
         private set
     var queue by mutableStateOf<List<Word>>(emptyList())
         private set
@@ -78,28 +79,32 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
      */
     val progressFraction: Float
         get() {
-            val words = repo.loadWords(level)
+            if (packId.isBlank()) return 0f
+            val words = repo.loadWords(packId)
             val total = words.size
             if (total == 0) return 0f
-            val progress = repo.loadAllProgress(level)
-            // 未看过 only; Easy / Learning / Unknown all count toward done.
+            val progress = repo.loadAllProgress(packId)
+            // 未看过 only; Easy / Learning all count toward done.
+            // Legacy UNKNOWN counts as Learning (seen).
             val unseen = words.count { w ->
-                (progress[w.id]?.status ?: WordStatus.UNSEEN) == WordStatus.UNSEEN
+                when (progress[w.id]?.status) {
+                    null, WordStatus.UNSEEN -> true
+                    else -> false
+                }
             }
             return ((total - unseen).toFloat() / total.toFloat()).coerceIn(0f, 1f)
         }
 
-    fun start(level: String) {
-        this.level = level
-        val words = repo.loadWords(level)
-        val progress = repo.loadAllProgress(level)
+    fun start(packId: String) {
+        this.packId = packId
+        val words = repo.loadWords(packId)
+        val progress = repo.loadAllProgress(packId)
         // Same round: only queue words not yet passed this round (passCount < currentRound).
-        // Restarting mid-round must not re-include 学习中 / 不会 that already got a pass.
+        // Restarting mid-round must not re-include 学习中 that already got a pass.
         val round = repo.currentRound(words, progress)
         queue = words.filter { w ->
             val p = progress[w.id]
-            (p?.status ?: WordStatus.UNSEEN) != WordStatus.EASY &&
-                (p?.passCount ?: 0) < round
+            p?.status != WordStatus.EASY && (p?.passCount ?: 0) < round
         }.shuffled()
         index = 0
         finished = false
@@ -116,7 +121,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
         detailSession = null
         if (index >= queue.size) {
             // Full queue done = one round finished; keep 斩, reset other buckets.
-            repo.resetNonEasyAfterRound(level)
+            repo.resetNonEasyAfterRound(packId)
             finished = true
             question = null
             return
@@ -137,9 +142,9 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
             word = word,
             options = options,
             correctIndex = correctIndex,
-            imageFile = repo.mediaFile(level, word.image.path),
-            audioWordFile = repo.mediaFile(level, word.audioWord),
-            audioSentenceFile = repo.mediaFile(level, word.audioSentence)
+            imageFile = repo.mediaFile(packId, word.image.path),
+            audioWordFile = repo.mediaFile(packId, word.audioWord),
+            audioSentenceFile = repo.mediaFile(packId, word.audioSentence)
         )
         playWordAudio()
     }
@@ -150,13 +155,10 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
         if (i in wrongIndices) return
         if (i == q.correctIndex) {
             playAnswerSfx(correct = true)
-            // Once wrong (≥1), stay in 不会 even after a later correct answer.
-            val wrongThisTurn = wrongIndices.isNotEmpty()
-            repo.updateProgress(level, q.word.id) { p ->
-                val keepUnknown =
-                    wrongThisTurn || p.wrongCount > 0 || p.status == WordStatus.UNKNOWN
+            // Status buckets are only Easy / Unseen / Learning; wrongs live in wrongCount.
+            repo.updateProgress(packId, q.word.id) { p ->
                 p.copy(
-                    status = if (keepUnknown) WordStatus.UNKNOWN else WordStatus.LEARNING,
+                    status = WordStatus.LEARNING,
                     passCount = p.passCount + 1
                 )
             }
@@ -164,10 +166,27 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             playAnswerSfx(correct = false)
             wrongIndices = wrongIndices + i
-            repo.updateProgress(level, q.word.id) { p ->
-                p.copy(status = WordStatus.UNKNOWN, wrongCount = p.wrongCount + 1)
+            // Increment lifetime wrongCount only; do not move into a separate status bucket.
+            repo.updateProgress(packId, q.word.id) { p ->
+                p.copy(wrongCount = p.wrongCount + 1)
             }
         }
+    }
+
+    fun saveWordEdit(edit: WordTextEdit): Word? {
+        val session = detailSession ?: return null
+        return runCatching {
+            val updated = repo.updateWordTexts(packId, session.word.id, edit)
+            detailSession = session.copy(word = updated)
+            if (previousWord?.id == updated.id) {
+                previousWord = updated
+                previousSummary = "${updated.lemma}: ${updated.detailDefLine}"
+            }
+            question = question?.let { q ->
+                if (q.word.id == updated.id) q.copy(word = updated) else q
+            }
+            updated
+        }.getOrNull()
     }
 
     /** Correct: Mixkit sci-fi click (raw); wrong: short system NACK. */
@@ -200,12 +219,12 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openDetailFor(word: Word, isHistory: Boolean) {
-        val progress = repo.loadAllProgress(level)[word.id]
+        val progress = repo.loadAllProgress(packId)[word.id]
         detailSession = DetailSession(
             word = word,
-            imageFile = repo.mediaFile(level, word.image.path),
-            audioWordFile = repo.mediaFile(level, word.audioWord),
-            audioSentenceFile = repo.mediaFile(level, word.audioSentence),
+            imageFile = repo.mediaFile(packId, word.image.path),
+            audioWordFile = repo.mediaFile(packId, word.audioWord),
+            audioSentenceFile = repo.mediaFile(packId, word.audioSentence),
             isHistory = isHistory,
             isEasy = progress?.status == WordStatus.EASY
         )
@@ -221,7 +240,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
     fun markEasy() {
         val session = detailSession
         if (session != null) {
-            repo.updateProgress(level, session.word.id) {
+            repo.updateProgress(packId, session.word.id) {
                 it.copy(status = WordStatus.EASY, passCount = maxOf(it.passCount, 1))
             }
             if (session.isHistory) {
@@ -237,7 +256,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val q = question ?: return
-        repo.updateProgress(level, q.word.id) {
+        repo.updateProgress(packId, q.word.id) {
             it.copy(status = WordStatus.EASY, passCount = maxOf(it.passCount, 1))
         }
         rememberPrevious(q.word)
@@ -247,7 +266,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
 
     fun unmarkEasy() {
         val session = detailSession ?: return
-        repo.updateProgress(level, session.word.id) {
+        repo.updateProgress(packId, session.word.id) {
             it.copy(status = WordStatus.LEARNING)
         }
         detailSession = session.copy(isEasy = false)

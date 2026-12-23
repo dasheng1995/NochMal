@@ -127,11 +127,17 @@ data class PackManifest(
 )
 
 enum class WordStatus {
-    EASY, UNSEEN, UNKNOWN, LEARNING;
+    EASY, UNSEEN, LEARNING,
+    /** Legacy only — loaded as LEARNING. Error list uses wrongCount, not this status. */
+    @Deprecated("Use wrongCount > HIGH_ERROR_THRESHOLD")
+    UNKNOWN;
 
     companion object {
+        /** Words with more than this many lifetime wrongs appear in「错误次数>3」. */
+        const val HIGH_ERROR_THRESHOLD = 3
+
         fun fromStored(raw: String): WordStatus = when (raw) {
-            "FUZZY" -> LEARNING // legacy: fuzzy removed
+            "FUZZY", "UNKNOWN" -> LEARNING // legacy buckets folded into 学习中
             else -> runCatching { valueOf(raw) }.getOrDefault(UNSEEN)
         }
     }
@@ -141,21 +147,52 @@ data class WordProgress(
     val wordId: String,
     val status: WordStatus = WordStatus.UNSEEN,
     val passCount: Int = 0,
+    /** Lifetime wrong taps; never cleared by round reset. Drives「错误次数>3」list. */
     val wrongCount: Int = 0
 )
 
 data class DeckInfo(
+    /** Stable storage key (= pack_id); multiple decks may share the same CEFR level. */
+    val packId: String,
     val level: String,
     val title: String,
     val installed: Boolean,
     val wordCount: Int,
     val easy: Int,
     val unseen: Int,
-    val unknown: Int,
     val learning: Int,
+    /** Count of words with wrongCount > HIGH_ERROR_THRESHOLD (orthogonal to status buckets). */
+    val highError: Int,
     /** Current study round (1-based). +1 when every non-Easy word has been learned once. */
     val round: Int = 1
 )
+
+/** Editable text fields on the word detail screen (saved only on explicit confirm). */
+data class WordTextEdit(
+    val lemma: String,
+    val ipa: String,
+    val pos: String,
+    val defZh: String,
+    val defEn: String,
+    val defZhFull: String = "",
+    val exampleDe: String,
+    val exampleZh: String,
+    val exampleEn: String
+) {
+    companion object {
+        fun from(word: Word) = WordTextEdit(
+            lemma = word.lemma,
+            ipa = word.ipa,
+            pos = word.pos,
+            defZh = word.defZh,
+            defEn = word.defEn,
+            defZhFull = word.defZhFull,
+            exampleDe = word.exampleDe,
+            exampleZh = word.exampleZh,
+            exampleEn = word.exampleEn
+        )
+    }
+}
 
 fun parseWord(obj: JSONObject): Word {
     val imageObj = obj.optJSONObject("image")

@@ -96,6 +96,10 @@ import com.deutsch.vocab.data.DeckInfo
 import com.deutsch.vocab.data.PackRepository
 import com.deutsch.vocab.data.Word
 import com.deutsch.vocab.data.WordStatus
+import com.deutsch.vocab.data.WordTextEdit
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Check
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,15 +108,19 @@ import java.io.File
 private sealed interface DeckBrowse {
     data object Stats : DeckBrowse
     data class WordList(val status: WordStatus) : DeckBrowse
-    data class WordDetail(val status: WordStatus, val wordId: String) : DeckBrowse
+    data object HighErrorList : DeckBrowse
+    /** [status] null means opened from「错误次数>3」. */
+    data class WordDetail(val status: WordStatus?, val wordId: String) : DeckBrowse
 }
 
 private fun WordStatus.label(): String = when (this) {
     WordStatus.EASY -> "Easy（斩）"
     WordStatus.UNSEEN -> "未看过"
-    WordStatus.UNKNOWN -> "不会"
     WordStatus.LEARNING -> "学习中"
+    WordStatus.UNKNOWN -> "学习中"
 }
+
+private const val HighErrorLabel = "错误次数>3"
 
 private val Bg = Color(0xFFEAF3FB)
 private val CardBlue = Color(0xFFD7EAF8)
@@ -155,7 +163,7 @@ fun DeckListScreen(
         BackHandler { peek = null }
         BrowseWordDetailPane(
             repo = repo,
-            level = hit.level,
+            packId = hit.packId,
             word = hit.word,
             onBack = { peek = null },
             onChanged = { decks = repo.listDeckInfos() }
@@ -226,7 +234,7 @@ fun DeckListScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(searchHits, key = { "${it.level}_${it.word.id}" }) { hit ->
+                    items(searchHits, key = { "${it.packId}_${it.word.id}" }) { hit ->
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -252,17 +260,26 @@ fun DeckListScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                hit.level,
-                                color = Accent,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    hit.level,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    hit.packId,
+                                    color = Color.Gray,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             } else {
-                Text("导入 .deword 词库包后开始刷词", color = Color.Gray)
+                Text("可同时安装多个词库（按 pack_id 区分，进度互不影响）", color = Color.Gray)
                 Spacer(Modifier.height(8.dp))
                 Button(onClick = {
                     picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
@@ -272,12 +289,13 @@ fun DeckListScreen(
                     Text(it, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.height(16.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(decks) { deck ->
-                        DeckCard(deck, onClick = {
-                            if (deck.installed) onOpenDeck(deck.level)
-                            else message = "请先导入 ${deck.level} 词库"
-                        })
+                if (decks.isEmpty()) {
+                    Text("尚未安装词库", color = Color.Gray)
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(decks, key = { it.packId }) { deck ->
+                            DeckCard(deck, onClick = { onOpenDeck(deck.packId) })
+                        }
                     }
                 }
             }
@@ -293,15 +311,30 @@ private fun DeckCard(deck: DeckInfo, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(deck.level, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                Text(if (deck.installed) "已安装" else "未安装", color = Color.Gray)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(deck.title, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                Text(
+                    deck.level,
+                    color = Accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CardBlue)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
-            if (deck.installed) {
-                Text(deck.title)
-                Text("共 ${deck.wordCount} 词")
-                Spacer(Modifier.height(8.dp))
-                Text("斩 ${deck.easy} · 未看 ${deck.unseen} · 不会 ${deck.unknown} · 在学 ${deck.learning}")
+            Spacer(Modifier.height(4.dp))
+            Text(deck.packId, color = Color.Gray, fontSize = 12.sp)
+            Text("共 ${deck.wordCount} 词")
+            Spacer(Modifier.height(8.dp))
+            Text("斩 ${deck.easy} · 未看 ${deck.unseen} · 在学 ${deck.learning}")
+            if (deck.highError > 0) {
+                Text("$HighErrorLabel ${deck.highError}", color = Color(0xFFB45309), fontSize = 13.sp)
             }
         }
     }
@@ -311,20 +344,26 @@ private fun DeckCard(deck: DeckInfo, onClick: () -> Unit) {
 @Composable
 fun DeckHomeScreen(
     repo: PackRepository,
-    level: String,
+    packId: String,
     onBack: () -> Unit,
     onStartQuiz: () -> Unit
 ) {
     var refreshTick by remember { mutableIntStateOf(0) }
     var browse by remember { mutableStateOf<DeckBrowse>(DeckBrowse.Stats) }
-    val deck = remember(level, refreshTick) {
-        repo.listDeckInfos().first { it.level == level }
+    val deck = remember(packId, refreshTick) {
+        repo.listDeckInfos().firstOrNull { it.packId == packId }
+    }
+    if (deck == null) {
+        LaunchedEffect(Unit) { onBack() }
+        return
     }
 
     fun goBackOneLevel() {
         browse = when (val b = browse) {
-            is DeckBrowse.WordDetail -> DeckBrowse.WordList(b.status)
+            is DeckBrowse.WordDetail ->
+                if (b.status != null) DeckBrowse.WordList(b.status) else DeckBrowse.HighErrorList
             is DeckBrowse.WordList -> DeckBrowse.Stats
+            DeckBrowse.HighErrorList -> DeckBrowse.Stats
             DeckBrowse.Stats -> {
                 onBack()
                 DeckBrowse.Stats
@@ -339,25 +378,26 @@ fun DeckHomeScreen(
             deck = deck,
             onBack = onBack,
             onOpenStatus = { browse = DeckBrowse.WordList(it) },
+            onOpenHighError = { browse = DeckBrowse.HighErrorList },
             onStartQuiz = onStartQuiz,
             onDelete = {
-                repo.deletePack(level)
+                repo.deletePack(packId)
                 onBack()
             }
         )
 
         is DeckBrowse.WordList -> {
-            val words = remember(level, page.status, refreshTick) {
-                repo.wordsWithStatus(level, page.status)
+            val words = remember(packId, page.status, refreshTick) {
+                repo.wordsWithStatus(packId, page.status)
             }
             StatusWordListPane(
-                status = page.status,
+                title = "${page.status.label()} · ${words.size}",
                 words = words,
                 onBack = { browse = DeckBrowse.Stats },
                 onOpenWord = { browse = DeckBrowse.WordDetail(page.status, it) },
                 onRemoveFromEasy = if (page.status == WordStatus.EASY) {
                     { wordId ->
-                        repo.updateProgress(level, wordId) {
+                        repo.updateProgress(packId, wordId) {
                             it.copy(status = WordStatus.LEARNING)
                         }
                         refreshTick++
@@ -368,18 +408,33 @@ fun DeckHomeScreen(
             )
         }
 
-        is DeckBrowse.WordDetail -> {
-            val word = remember(level, page.wordId, refreshTick) {
-                repo.wordById(level, page.wordId)
+        DeckBrowse.HighErrorList -> {
+            val entries = remember(packId, refreshTick) {
+                repo.wordsWithHighError(packId)
             }
+            StatusWordListPane(
+                title = "$HighErrorLabel · ${entries.size}",
+                words = entries.map { it.first },
+                wrongCounts = entries.associate { it.first.id to it.second },
+                onBack = { browse = DeckBrowse.Stats },
+                onOpenWord = { browse = DeckBrowse.WordDetail(null, it) }
+            )
+        }
+
+        is DeckBrowse.WordDetail -> {
+            val word = remember(packId, page.wordId, refreshTick) {
+                repo.wordById(packId, page.wordId)
+            }
+            val backList: DeckBrowse =
+                if (page.status != null) DeckBrowse.WordList(page.status) else DeckBrowse.HighErrorList
             if (word == null) {
-                LaunchedEffect(Unit) { browse = DeckBrowse.WordList(page.status) }
+                LaunchedEffect(Unit) { browse = backList }
             } else {
                 BrowseWordDetailPane(
                     repo = repo,
-                    level = level,
+                    packId = packId,
                     word = word,
-                    onBack = { browse = DeckBrowse.WordList(page.status) },
+                    onBack = { browse = backList },
                     onChanged = { refreshTick++ }
                 )
             }
@@ -393,6 +448,7 @@ private fun DeckStatsPane(
     deck: DeckInfo,
     onBack: () -> Unit,
     onOpenStatus: (WordStatus) -> Unit,
+    onOpenHighError: () -> Unit,
     onStartQuiz: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -403,7 +459,7 @@ private fun DeckStatsPane(
             onDismissRequest = { confirmDelete = false },
             title = { Text("删除本词库？") },
             text = {
-                Text("将删除「${deck.level} · ${deck.title}」的词库文件与本地进度，此操作不可恢复。")
+                Text("将删除「${deck.title}」（${deck.level} / ${deck.packId}）的词库文件与本地进度，此操作不可恢复。")
             },
             confirmButton = {
                 TextButton(
@@ -426,7 +482,7 @@ private fun DeckStatsPane(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("${deck.level} · ${deck.title}") },
+                title = { Text(deck.title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -442,6 +498,8 @@ private fun DeckStatsPane(
                 .padding(16.dp)
                 .fillMaxSize()
         ) {
+            Text("${deck.level} · ${deck.packId}", color = Color.Gray, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -455,9 +513,16 @@ private fun DeckStatsPane(
             Spacer(Modifier.height(8.dp))
             StatRow("Easy（斩）", deck.easy, clickable = true) { onOpenStatus(WordStatus.EASY) }
             StatRow("未看过", deck.unseen, clickable = true) { onOpenStatus(WordStatus.UNSEEN) }
-            StatRow("不会", deck.unknown, clickable = true) { onOpenStatus(WordStatus.UNKNOWN) }
             StatRow("学习中", deck.learning, clickable = true) { onOpenStatus(WordStatus.LEARNING) }
             StatRow("第几轮", deck.round, clickable = false)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "斩 + 未看过 + 学习中 = ${deck.easy + deck.unseen + deck.learning} / ${deck.wordCount}",
+                color = Color.Gray,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            StatRow(HighErrorLabel, deck.highError, clickable = true, onClick = onOpenHighError)
             Spacer(Modifier.height(24.dp))
             Button(onClick = onStartQuiz, modifier = Modifier.fillMaxWidth()) {
                 Text("开始刷词")
@@ -469,11 +534,12 @@ private fun DeckStatsPane(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StatusWordListPane(
-    status: WordStatus,
+    title: String,
     words: List<Word>,
     onBack: () -> Unit,
     onOpenWord: (String) -> Unit,
-    onRemoveFromEasy: ((String) -> Unit)? = null
+    onRemoveFromEasy: ((String) -> Unit)? = null,
+    wrongCounts: Map<String, Int>? = null
 ) {
     var query by remember { mutableStateOf("") }
     val filtered = remember(words, query) {
@@ -495,8 +561,8 @@ private fun StatusWordListPane(
             TopAppBar(
                 title = {
                     Text(
-                        if (query.isBlank()) "${status.label()} · ${words.size}"
-                        else "${status.label()} · ${filtered.size}/${words.size}"
+                        if (query.isBlank()) title
+                        else "$title · 匹配 ${filtered.size}"
                     )
                 },
                 navigationIcon = {
@@ -571,6 +637,16 @@ private fun StatusWordListPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            val wrongN = wrongCounts?.get(word.id)
+                            if (wrongN != null) {
+                                Text(
+                                    "错 $wrongN 次",
+                                    color = Color(0xFFB45309),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
+                            }
                             if (onRemoveFromEasy != null) {
                                 TextButton(
                                     onClick = { onRemoveFromEasy(word.id) },
@@ -595,11 +671,13 @@ private fun StatusWordListPane(
 @Composable
 private fun BrowseWordDetailPane(
     repo: PackRepository,
-    level: String,
+    packId: String,
     word: Word,
     onBack: () -> Unit,
     onChanged: () -> Unit
 ) {
+    var displayWord by remember(word.id) { mutableStateOf(word) }
+    LaunchedEffect(word) { displayWord = word }
     val player = remember { MediaPlayer() }
     DisposableEffect(Unit) {
         onDispose {
@@ -618,12 +696,14 @@ private fun BrowseWordDetailPane(
             player.start()
         }
     }
-    val imageFile = remember(word.id) { repo.mediaFile(level, word.image.path) }
-    val audioWord = remember(word.id) { repo.mediaFile(level, word.audioWord) }
-    val audioSentence = remember(word.id) { repo.mediaFile(level, word.audioSentence) }
+    val imageFile = remember(displayWord.id) { repo.mediaFile(packId, displayWord.image.path) }
+    val audioWord = remember(displayWord.id) { repo.mediaFile(packId, displayWord.audioWord) }
+    val audioSentence = remember(displayWord.id) {
+        repo.mediaFile(packId, displayWord.audioSentence)
+    }
 
     WordDetailScreen(
-        word = word,
+        word = displayWord,
         imageFile = imageFile,
         autoPlayToken = 0,
         continueLabel = "返回",
@@ -631,12 +711,17 @@ private fun BrowseWordDetailPane(
         onPlayWord = { play(audioWord) },
         onPlaySentence = { play(audioSentence ?: audioWord) },
         onEasy = {
-            repo.updateProgress(level, word.id) { it.copy(status = WordStatus.EASY) }
+            repo.updateProgress(packId, displayWord.id) { it.copy(status = WordStatus.EASY) }
             onChanged()
             onBack()
         },
         onContinue = onBack,
-        onBack = onBack
+        onBack = onBack,
+        onSaveEdit = { edit ->
+            displayWord = repo.updateWordTexts(packId, displayWord.id, edit)
+            onChanged()
+            true
+        }
     )
 }
 
@@ -680,10 +765,10 @@ private fun StatRow(
 @Composable
 fun QuizScreen(
     vm: QuizViewModel,
-    level: String,
+    packId: String,
     onBack: () -> Unit
 ) {
-    LaunchedEffect(level) { vm.start(level) }
+    LaunchedEffect(packId) { vm.start(packId) }
 
     BackHandler {
         when {
@@ -723,10 +808,11 @@ fun QuizScreen(
                 onUnchop = { vm.unmarkEasy() },
                 isEasy = session.isEasy,
                 onContinue = { vm.nextFromDetail() },
-                onBack = { vm.closeDetailToQuiz() }
+                onBack = { vm.closeDetailToQuiz() },
+                onSaveEdit = { edit -> vm.saveWordEdit(edit) != null }
             )
         } else {
-            QuizQuestionPane(vm = vm, level = level, onBack = onBack)
+            QuizQuestionPane(vm = vm, packId = packId, onBack = onBack)
         }
     }
 }
@@ -735,7 +821,7 @@ fun QuizScreen(
 @Composable
 private fun QuizQuestionPane(
     vm: QuizViewModel,
-    level: String,
+    packId: String,
     onBack: () -> Unit
 ) {
     val q = vm.question
@@ -755,7 +841,7 @@ private fun QuizQuestionPane(
                         )
                     } else {
                         Text(
-                            "刷词 · $level",
+                            "刷词 · $packId",
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1189,6 +1275,7 @@ private fun OptionGridCompact(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WordDetailScreen(
     word: Word,
@@ -1203,22 +1290,138 @@ fun WordDetailScreen(
     autoPlay: Boolean = true,
     isEasy: Boolean = false,
     onUnchop: (() -> Unit)? = null,
-    progressFraction: Float? = null
+    progressFraction: Float? = null,
+    /** When non-null, shows edit button; return true if save succeeded. */
+    onSaveEdit: ((WordTextEdit) -> Boolean)? = null
 ) {
-    LaunchedEffect(autoPlayToken, word.id) {
-        if (autoPlay) onPlaySentence()
+    var editing by remember(word.id) { mutableStateOf(false) }
+    var draftLemma by remember(word.id) { mutableStateOf(word.lemma) }
+    var draftIpa by remember(word.id) { mutableStateOf(word.ipa) }
+    var draftPos by remember(word.id) { mutableStateOf(word.pos) }
+    var draftDefZh by remember(word.id) { mutableStateOf(word.defZh) }
+    var draftDefEn by remember(word.id) { mutableStateOf(word.defEn) }
+    var draftDefZhFull by remember(word.id) { mutableStateOf(word.defZhFull) }
+    var draftExampleDe by remember(word.id) { mutableStateOf(word.exampleDe) }
+    var draftExampleZh by remember(word.id) { mutableStateOf(word.exampleZh) }
+    var draftExampleEn by remember(word.id) { mutableStateOf(word.exampleEn) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+
+    fun resetDraftFromWord() {
+        draftLemma = word.lemma
+        draftIpa = word.ipa
+        draftPos = word.pos
+        draftDefZh = word.defZh
+        draftDefEn = word.defEn
+        draftDefZhFull = word.defZhFull
+        draftExampleDe = word.exampleDe
+        draftExampleZh = word.exampleZh
+        draftExampleEn = word.exampleEn
+        saveError = null
     }
+
+    fun beginEdit() {
+        resetDraftFromWord()
+        editing = true
+    }
+
+    fun cancelEdit() {
+        editing = false
+        resetDraftFromWord()
+    }
+
+    fun commitEdit() {
+        val handler = onSaveEdit ?: return
+        val edit = WordTextEdit(
+            lemma = draftLemma,
+            ipa = draftIpa,
+            pos = draftPos,
+            defZh = draftDefZh,
+            defEn = draftDefEn,
+            defZhFull = draftDefZhFull.ifBlank { draftDefZh },
+            exampleDe = draftExampleDe,
+            exampleZh = draftExampleZh,
+            exampleEn = draftExampleEn
+        )
+        val ok = runCatching { handler(edit) }.getOrDefault(false)
+        if (ok) {
+            editing = false
+            saveError = null
+        } else {
+            saveError = "保存失败，请重试"
+        }
+    }
+
+    LaunchedEffect(autoPlayToken, word.id) {
+        if (autoPlay && !editing) onPlaySentence()
+    }
+
+    // Sync draft when word object updates after a successful save.
+    LaunchedEffect(word) {
+        if (!editing) resetDraftFromWord()
+    }
+
+    BackHandler(enabled = editing) { cancelEdit() }
 
     Scaffold(
         containerColor = Bg,
+        topBar = {
+            if (onSaveEdit != null) {
+                TopAppBar(
+                    title = { Text(if (editing) "编辑单词" else "释义") },
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            if (editing) cancelEdit() else onBack()
+                        }) {
+                            Icon(
+                                if (editing) Icons.Default.Close
+                                else Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = if (editing) "取消编辑" else "返回"
+                            )
+                        }
+                    },
+                    actions = {
+                        if (editing) {
+                            IconButton(onClick = { commitEdit() }) {
+                                Icon(Icons.Default.Check, contentDescription = "保存", tint = Accent)
+                            }
+                        } else {
+                            IconButton(onClick = { beginEdit() }) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑")
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg)
+                )
+            }
+        },
         bottomBar = {
-            DetailDiagonalActionBar(
-                isEasy = isEasy,
-                onEasy = onEasy,
-                onUnchop = onUnchop,
-                continueLabel = continueLabel,
-                onContinue = onContinue
-            )
+            if (!editing) {
+                DetailDiagonalActionBar(
+                    isEasy = isEasy,
+                    onEasy = onEasy,
+                    onUnchop = onUnchop,
+                    continueLabel = continueLabel,
+                    onContinue = onContinue
+                )
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Bg)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TextButton(
+                        onClick = { cancelEdit() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("取消") }
+                    Button(
+                        onClick = { commitEdit() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("保存") }
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -1228,7 +1431,7 @@ fun WordDetailScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            if (progressFraction != null) {
+            if (progressFraction != null && !editing) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { progressFraction },
@@ -1242,97 +1445,141 @@ fun WordDetailScreen(
             } else {
                 Spacer(Modifier.height(8.dp))
             }
-            val lemmaStyle = remember(word.lemma) { detailLemmaStyle(word.lemma) }
-            SelectionContainer {
-                Text(
-                    word.lemma,
-                    fontSize = lemmaStyle.fontSp.sp,
-                    lineHeight = lemmaStyle.lineSp.sp,
-                    fontWeight = FontWeight.Bold,
-                    softWrap = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onPlayWord) {
-                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "发音")
-                }
-                Text(
-                    "/${word.ipa}/",
-                    color = Color.Gray,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(word.level, color = Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-            SelectionContainer {
-                Text(
-                    word.detailDefLine,
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    softWrap = true
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            if (imageFile != null) {
-                AsyncImage(
-                    model = imageFile,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                )
-                Spacer(Modifier.height(12.dp))
-            }
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("例句", fontWeight = FontWeight.Bold, color = Accent)
+
+            if (editing) {
+                saveError?.let {
+                    Text(it, color = Color.Red, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
-                    if (word.exampleDe.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            IconButton(onClick = onPlaySentence, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "例句发音",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            SelectionContainer {
-                                Column {
-                                    Text(word.exampleDe, fontSize = 15.sp, softWrap = true)
-                                    val zh = word.exampleZhDisplay
-                                    if (zh.isNotBlank()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(zh, color = Color(0xFF555555), fontSize = 14.sp, softWrap = true)
-                                    }
-                                    if (word.exampleEn.isNotBlank()) {
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            word.exampleEn,
-                                            color = Color(0xFF777777),
-                                            fontSize = 13.sp,
-                                            softWrap = true
-                                        )
+                }
+                EditField("词条 (lemma)", draftLemma) { draftLemma = it }
+                EditField("音标 (ipa)", draftIpa) { draftIpa = it }
+                EditField("词性 (pos)", draftPos) { draftPos = it }
+                EditField("中文释义", draftDefZh, singleLine = false) { draftDefZh = it }
+                EditField("完整中文释义", draftDefZhFull, singleLine = false) { draftDefZhFull = it }
+                EditField("英文释义", draftDefEn, singleLine = false) { draftDefEn = it }
+                EditField("例句 (德)", draftExampleDe, singleLine = false) { draftExampleDe = it }
+                EditField("例句 (中)", draftExampleZh, singleLine = false) { draftExampleZh = it }
+                EditField("例句 (英)", draftExampleEn, singleLine = false) { draftExampleEn = it }
+                Spacer(Modifier.height(24.dp))
+            } else {
+                val lemmaStyle = remember(word.lemma) { detailLemmaStyle(word.lemma) }
+                SelectionContainer {
+                    Text(
+                        word.lemma,
+                        fontSize = lemmaStyle.fontSp.sp,
+                        lineHeight = lemmaStyle.lineSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onPlayWord) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "发音")
+                    }
+                    Text(
+                        "/${word.ipa}/",
+                        color = Color.Gray,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(word.level, color = Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                SelectionContainer {
+                    Text(
+                        word.detailDefLine,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        softWrap = true
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (imageFile != null) {
+                    AsyncImage(
+                        model = imageFile,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("例句", fontWeight = FontWeight.Bold, color = Accent)
+                        Spacer(Modifier.height(8.dp))
+                        if (word.exampleDe.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.Top) {
+                                IconButton(onClick = onPlaySentence, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = "例句发音",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                SelectionContainer {
+                                    Column {
+                                        Text(word.exampleDe, fontSize = 15.sp, softWrap = true)
+                                        val zh = word.exampleZhDisplay
+                                        if (zh.isNotBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                zh,
+                                                color = Color(0xFF555555),
+                                                fontSize = 14.sp,
+                                                softWrap = true
+                                            )
+                                        }
+                                        if (word.exampleEn.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                word.exampleEn,
+                                                color = Color(0xFF777777),
+                                                fontSize = 13.sp,
+                                                softWrap = true
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            Text("暂无例句", color = Color.Gray)
                         }
-                    } else {
-                        Text("暂无例句", color = Color.Gray)
                     }
                 }
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+@Composable
+private fun EditField(
+    label: String,
+    value: String,
+    singleLine: Boolean = true,
+    onValueChange: (String) -> Unit
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp),
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else 2,
+        maxLines = if (singleLine) 1 else 6,
+        shape = RoundedCornerShape(12.dp)
+    )
 }

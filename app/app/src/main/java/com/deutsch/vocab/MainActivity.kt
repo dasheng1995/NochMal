@@ -31,8 +31,8 @@ import com.deutsch.vocab.ui.QuizViewModel
 
 sealed interface Route {
     data object Home : Route
-    data class Deck(val level: String) : Route
-    data class Quiz(val level: String) : Route
+    data class Deck(val packId: String) : Route
+    data class Quiz(val packId: String) : Route
 }
 
 class MainActivity : ComponentActivity() {
@@ -73,14 +73,14 @@ class MainActivity : ComponentActivity() {
                             )
                             is Route.Deck -> DeckHomeScreen(
                                 repo = repo,
-                                level = r.level,
+                                packId = r.packId,
                                 onBack = { route = Route.Home },
-                                onStartQuiz = { route = Route.Quiz(r.level) }
+                                onStartQuiz = { route = Route.Quiz(r.packId) }
                             )
                             is Route.Quiz -> QuizScreen(
                                 vm = quizVm,
-                                level = r.level,
-                                onBack = { route = Route.Deck(r.level) }
+                                packId = r.packId,
+                                onBack = { route = Route.Deck(r.packId) }
                             )
                         }
                     }
