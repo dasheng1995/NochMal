@@ -3,8 +3,6 @@ package com.deutsch.vocab.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -34,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,7 +80,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,11 +91,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlin.math.hypot
 import kotlin.math.min
 import coil.compose.AsyncImage
 import com.deutsch.vocab.data.DeckInfo
 import com.deutsch.vocab.data.PackRepository
+import com.deutsch.vocab.data.StudyTimeStore
 import com.deutsch.vocab.data.Word
 import com.deutsch.vocab.data.WordStatus
 import com.deutsch.vocab.data.WordTextEdit
@@ -122,10 +127,10 @@ private fun WordStatus.label(): String = when (this) {
 
 private const val HighErrorLabel = "错误次数>3"
 
-private val Bg = Color(0xFFEAF3FB)
-private val CardBlue = Color(0xFFD7EAF8)
+private val Bg = AppColors.MistTop
 private val WrongRed = Color(0xFFF8D6D6)
-private val Accent = Color(0xFF5B8DEF)
+private val WrongText = Color(0xFFB71C1C)
+private val Accent = AppColors.Accent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -134,13 +139,32 @@ fun DeckListScreen(
     onOpenDeck: (String) -> Unit,
     onImported: () -> Unit
 ) {
-    var decks by remember { mutableStateOf(repo.listDeckInfos()) }
+    var decks by remember { mutableStateOf<List<DeckInfo>>(emptyList()) }
+    var decksLoading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var homeQuery by remember { mutableStateOf("") }
     var peek by remember { mutableStateOf<PackRepository.SearchHit?>(null) }
+    var searchHits by remember { mutableStateOf<List<PackRepository.SearchHit>>(emptyList()) }
     val scope = rememberCoroutineScope()
-    val searchHits = remember(homeQuery, decks) {
-        repo.searchInstalledWords(homeQuery)
+
+    fun reloadDecks() {
+        scope.launch {
+            decksLoading = true
+            decks = withContext(Dispatchers.IO) { repo.listDeckInfos() }
+            decksLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { reloadDecks() }
+
+    LaunchedEffect(homeQuery) {
+        val q = homeQuery
+        if (q.isBlank()) {
+            searchHits = emptyList()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(220)
+        searchHits = withContext(Dispatchers.IO) { repo.searchInstalledWords(q) }
     }
 
     val picker = rememberLauncherForActivityResult(
@@ -150,7 +174,7 @@ fun DeckListScreen(
         scope.launch {
             val result = withContext(Dispatchers.IO) { repo.importPack(uri) }
             result.onSuccess {
-                decks = repo.listDeckInfos()
+                decks = withContext(Dispatchers.IO) { repo.listDeckInfos() }
                 message = "已导入 ${it.title}（${it.wordCount} 词）"
                 onImported()
             }.onFailure {
@@ -166,7 +190,7 @@ fun DeckListScreen(
             packId = hit.packId,
             word = hit.word,
             onBack = { peek = null },
-            onChanged = { decks = repo.listDeckInfos() }
+            onChanged = { reloadDecks() }
         )
         return
     }
@@ -176,125 +200,241 @@ fun DeckListScreen(
         BackHandler { homeQuery = "" }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("德词轮刷") },
-                navigationIcon = {
-                    if (searching) {
-                        IconButton(onClick = { homeQuery = "" }) {
+AppAtmosphere {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                if (searching) {
+                    TopAppBar(
+                        title = { Text("搜索", color = AppColors.Ink) },
+                        navigationIcon = {
+                            IconButton(onClick = { homeQuery = "" }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "退出搜索",
+                                    tint = AppColors.Ink
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                    )
+                }
+            }
+        ) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .padding(horizontal = 20.dp)
+                    .fillMaxSize()
+            ) {
+                if (!searching) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "德词轮刷",
+                                fontFamily = AppType.Brand,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 30.sp,
+                                color = AppColors.Ink,
+                                letterSpacing = (-0.4).sp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (decksLoading && decks.isEmpty()) {
+                                    "加载词库中…"
+                                } else {
+                                    "已安装 ${decks.size} 个词库"
+                                },
+                                fontSize = 14.sp,
+                                color = AppColors.InkMuted
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .softCard(radius = 22.dp, elevation = 4.dp)
+                                .clickable {
+                                    picker.launch(
+                                        arrayOf(
+                                            "application/zip",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "退出搜索"
+                                Icons.Default.UploadFile,
+                                contentDescription = "导入词库",
+                                tint = AppColors.Teal,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                },
-                actions = {
-                    IconButton(onClick = {
-                        picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                    }) {
-                        Icon(Icons.Default.UploadFile, contentDescription = "导入词库")
-                    }
+                    Spacer(Modifier.height(16.dp))
                 }
-            )
-        },
-        containerColor = Bg
-    ) { padding ->
-        Column(
-            Modifier
-                .padding(padding)
-                .padding(16.dp)
-                .fillMaxSize()
-        ) {
-            OutlinedTextField(
-                value = homeQuery,
-                onValueChange = { homeQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("搜索全部已安装词库…") },
-                shape = RoundedCornerShape(12.dp),
-                trailingIcon = {
-                    if (homeQuery.isNotEmpty()) {
-                        IconButton(onClick = { homeQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "清空搜索")
-                        }
-                    }
-                }
-            )
-            Spacer(Modifier.height(8.dp))
-            if (homeQuery.isNotBlank()) {
-                Text(
-                    "匹配 ${searchHits.size}${if (searchHits.size >= 80) "+" else ""}",
-                    color = Color.Gray,
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(searchHits, key = { "${it.packId}_${it.word.id}" }) { hit ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                                .clickable { peek = hit }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    hit.word.lemma,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    hit.word.detailDefLine,
-                                    color = Color(0xFF666666),
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+
+                OutlinedTextField(
+                    value = homeQuery,
+                    onValueChange = { homeQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            if (searching) "继续搜索…" else "搜索词库或词条…",
+                            color = AppColors.InkMuted
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = AppColors.InkMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    shape = AppShape.Field,
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AppColors.Teal,
+                        unfocusedBorderColor = AppColors.SurfaceBorder,
+                        focusedContainerColor = AppColors.Surface,
+                        unfocusedContainerColor = AppColors.Surface,
+                        cursorColor = AppColors.Teal
+                    ),
+                    trailingIcon = {
+                        if (homeQuery.isNotEmpty()) {
+                            IconButton(onClick = { homeQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Clear,
+                                    contentDescription = "清空搜索",
+                                    tint = AppColors.InkMuted
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                        }
+                    }
+                )
+
+                if (!searching) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            picker.launch(
+                                arrayOf("application/zip", "application/octet-stream", "*/*")
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AppColors.Teal,
+                            contentColor = Color.White
+                        ),
+                        shape = AppShape.Pill,
+                        elevation = ButtonDefaults.buttonElevation(
+                            defaultElevation = 2.dp,
+                            pressedElevation = 0.dp
+                        )
+                    ) {
+                        Text("导入词库", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+
+                if (homeQuery.isNotBlank()) {
+                    Text(
+                        "匹配 ${searchHits.size}${if (searchHits.size >= 80) "+" else ""}",
+                        color = AppColors.InkMuted,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(searchHits, key = { "${it.packId}_${it.word.id}" }) { hit ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(AppColors.Surface)
+                                    .clickable { peek = hit }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        hit.word.lemma,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 16.sp,
+                                        color = AppColors.Ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        hit.word.detailDefLine,
+                                        color = AppColors.InkMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
                                     hit.level,
-                                    color = Accent,
+                                    color = AppColors.Accent,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
-                                Text(
-                                    hit.packId,
-                                    color = Color.Gray,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
-                }
-            } else {
-                Text("可同时安装多个词库（按 pack_id 区分，进度互不影响）", color = Color.Gray)
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = {
-                    picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                }) { Text("导入词库") }
-                message?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, color = MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.height(16.dp))
-                if (decks.isEmpty()) {
-                    Text("尚未安装词库", color = Color.Gray)
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(decks, key = { it.packId }) { deck ->
-                            DeckCard(deck, onClick = { onOpenDeck(deck.packId) })
+                    message?.let {
+                        Text(it, color = AppColors.Teal, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    when {
+                        decksLoading && decks.isEmpty() -> {
+                            Text("加载词库中…", color = AppColors.InkMuted)
+                        }
+                        decks.isEmpty() -> {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .softCard()
+                                    .padding(24.dp)
+                            ) {
+                                Text(
+                                    "还没有词库",
+                                    fontFamily = AppType.Brand,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp,
+                                    color = AppColors.Ink
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "导入 .deword 开始刷词，可同时安装多套，进度互不影响。",
+                                    color = AppColors.InkMuted,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp
+                                )
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(decks, key = { it.packId }) { deck ->
+                                    DeckCard(deck, onClick = { onOpenDeck(deck.packId) })
+                                }
+                                item { Spacer(Modifier.height(8.dp)) }
+                            }
                         }
                     }
                 }
@@ -305,38 +445,123 @@ fun DeckListScreen(
 
 @Composable
 private fun DeckCard(deck: DeckInfo, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .softCard()
+            .clickable(onClick = onClick)
+            .padding(18.dp)
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(deck.title, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                Text(
-                    deck.level,
-                    color = Accent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CardBlue)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                deck.title,
+                fontFamily = AppType.Brand,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                color = AppColors.Ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                deck.level.uppercase(),
+                color = AppColors.Teal,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier
+                    .clip(AppShape.Pill)
+                    .background(AppColors.TealSoft)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            deck.packId,
+            color = AppColors.InkMuted,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(AppShape.Pill)
+                .background(AppColors.BarGhost)
+        ) {
+            if (deck.easy > 0) {
+                Box(
+                    Modifier
+                        .weight(deck.easy.toFloat())
+                        .fillMaxHeight()
+                        .background(AppColors.Teal)
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            Text(deck.packId, color = Color.Gray, fontSize = 12.sp)
-            Text("共 ${deck.wordCount} 词")
-            Spacer(Modifier.height(8.dp))
-            Text("斩 ${deck.easy} · 未看 ${deck.unseen} · 在学 ${deck.learning}")
-            if (deck.highError > 0) {
-                Text("$HighErrorLabel ${deck.highError}", color = Color(0xFFB45309), fontSize = 13.sp)
+            if (deck.learning > 0) {
+                Box(
+                    Modifier
+                        .weight(deck.learning.toFloat())
+                        .fillMaxHeight()
+                        .background(AppColors.Accent)
+                )
+            }
+            if (deck.unseen > 0) {
+                Box(
+                    Modifier
+                        .weight(deck.unseen.toFloat())
+                        .fillMaxHeight()
+                        .background(Color(0xFFD5DBE3))
+                )
+            }
+            if (deck.easy + deck.learning + deck.unseen == 0) {
+                Spacer(Modifier.weight(1f))
             }
         }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                StatDot("斩 ${deck.easy}", AppColors.Teal)
+                StatDot("在学 ${deck.learning}", AppColors.Accent)
+                StatDot("未看 ${deck.unseen}", AppColors.InkMuted)
+            }
+            Text(
+                "共 ${deck.wordCount} 词",
+                color = AppColors.InkMuted,
+                fontSize = 12.sp
+            )
+        }
+        if (deck.highError > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "$HighErrorLabel ${deck.highError}",
+                color = AppColors.Danger,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -351,7 +576,7 @@ fun DeckHomeScreen(
     var refreshTick by remember { mutableIntStateOf(0) }
     var browse by remember { mutableStateOf<DeckBrowse>(DeckBrowse.Stats) }
     val deck = remember(packId, refreshTick) {
-        repo.listDeckInfos().firstOrNull { it.packId == packId }
+        repo.deckInfo(packId)
     }
     if (deck == null) {
         LaunchedEffect(Unit) { onBack() }
@@ -453,6 +678,10 @@ private fun DeckStatsPane(
     onDelete: () -> Unit
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val packToday = remember(deck.packId) {
+        StudyTimeStore(context).todayMsForPack(deck.packId)
+    }
 
     if (confirmDelete) {
         AlertDialog(
@@ -523,6 +752,8 @@ private fun DeckStatsPane(
             )
             Spacer(Modifier.height(8.dp))
             StatRow(HighErrorLabel, deck.highError, clickable = true, onClick = onOpenHighError)
+            Spacer(Modifier.height(8.dp))
+            StatTextRow("今日（本库）", StudyTimeStore.formatDuration(packToday))
             Spacer(Modifier.height(24.dp))
             Button(onClick = onStartQuiz, modifier = Modifier.fillMaxWidth()) {
                 Text("开始刷词")
@@ -763,6 +994,23 @@ private fun StatRow(
 }
 
 @Composable
+private fun StatTextRow(label: String, value: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label)
+        Text(value, fontWeight = FontWeight.Bold, color = Accent)
+    }
+}
+
+@Composable
 fun QuizScreen(
     vm: QuizViewModel,
     packId: String,
@@ -770,51 +1018,106 @@ fun QuizScreen(
 ) {
     LaunchedEffect(packId) { vm.start(packId) }
 
-    BackHandler {
-        when {
-            vm.showDetail -> vm.closeDetailToQuiz()
-            else -> onBack()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, packId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> vm.resumeStudyTimer()
+                Lifecycle.Event.ON_PAUSE -> vm.pauseStudyTimer()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            vm.pauseStudyTimer()
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    // Freeze detail session in targetState so exit never flashes the next word mid-animation.
-    AnimatedContent(
-        targetState = vm.showDetail to vm.detailSession,
-        contentKey = { (detail, session) ->
-            detail to session?.word?.id to session?.isHistory
-        },
-        transitionSpec = {
-            val enteringDetail = !initialState.first && targetState.first
-            val leavingDetail = initialState.first && !targetState.first
-            when {
-                enteringDetail || leavingDetail -> {
-                    (fadeIn(FastTween) + slideInHorizontally(FastOffsetTween) { it / 6 }) togetherWith
-                        (fadeOut(FastTween) + slideOutHorizontally(FastOffsetTween) { -it / 8 })
-                }
-                else -> EnterTransition.None togetherWith ExitTransition.None
+    BackHandler {
+        when {
+            vm.showDetail -> vm.closeDetailToQuiz()
+            else -> {
+                vm.pauseStudyTimer()
+                onBack()
             }
-        },
-        label = "quizDetail"
-    ) { (detail, session) ->
-        if (detail && session != null) {
-            WordDetailScreen(
-                word = session.word,
-                imageFile = session.imageFile,
-                autoPlayToken = vm.detailOpenToken,
-                progressFraction = vm.progressFraction,
-                onPlayWord = { vm.playWordAudio() },
-                onPlaySentence = { vm.playSentenceAudio() },
-                onEasy = { vm.markEasy() },
-                onUnchop = { vm.unmarkEasy() },
-                isEasy = session.isEasy,
-                onContinue = { vm.nextFromDetail() },
-                onBack = { vm.closeDetailToQuiz() },
-                onSaveEdit = { edit -> vm.saveWordEdit(edit) != null }
-            )
-        } else {
-            QuizQuestionPane(vm = vm, packId = packId, onBack = onBack)
         }
     }
+
+    // Freeze DetailSession inside targetState so exit animation never flashes a null session.
+    val display: QuizDisplay = when {
+        vm.finished -> QuizDisplay.Finished
+        vm.showDetail && vm.detailSession != null -> QuizDisplay.Detail(vm.detailSession!!)
+        vm.question != null -> QuizDisplay.Question(vm.question!!.word.id)
+        else -> QuizDisplay.Loading
+    }
+
+    // Unified fade+slide for 斩 / 选对进释义 / 继续 / 返回 — same timing as FastTween.
+    AnimatedContent(
+        targetState = display,
+        contentKey = { pane ->
+            when (pane) {
+                QuizDisplay.Loading -> "load"
+                QuizDisplay.Finished -> "fin"
+                is QuizDisplay.Question -> "q:${pane.wordId}"
+                is QuizDisplay.Detail -> "d:${pane.session.word.id}:${pane.session.isHistory}"
+            }
+        },
+        transitionSpec = {
+            val forward = quizTransitionForward(initialState, targetState)
+            if (forward) {
+                (fadeIn(FastTween) + slideInHorizontally(FastOffsetTween) { it / 8 }) togetherWith
+                    (fadeOut(FastTween) + slideOutHorizontally(FastOffsetTween) { -it / 10 })
+            } else {
+                (fadeIn(FastTween) + slideInHorizontally(FastOffsetTween) { -it / 8 }) togetherWith
+                    (fadeOut(FastTween) + slideOutHorizontally(FastOffsetTween) { it / 10 })
+            }
+        },
+        label = "quizFlow"
+    ) { pane ->
+        when (pane) {
+            QuizDisplay.Finished, QuizDisplay.Loading, is QuizDisplay.Question -> {
+                QuizQuestionPane(vm = vm, packId = packId, onBack = onBack)
+            }
+            is QuizDisplay.Detail -> {
+                val session = pane.session
+                WordDetailScreen(
+                    word = session.word,
+                    imageFile = session.imageFile,
+                    autoPlayToken = vm.detailOpenToken,
+                    progressFraction = vm.progressFraction,
+                    onPlayWord = { vm.playWordAudio() },
+                    onPlaySentence = { vm.playSentenceAudio() },
+                    onEasy = { vm.markEasy() },
+                    onUnchop = { vm.unmarkEasy() },
+                    isEasy = session.isEasy,
+                    onContinue = { vm.nextFromDetail() },
+                    onBack = { vm.closeDetailToQuiz() },
+                    onSaveEdit = { edit -> vm.saveWordEdit(edit) != null }
+                )
+            }
+        }
+    }
+}
+
+/** Quiz page stack for AnimatedContent — includes word id so 斩→下一词 also animates. */
+private sealed interface QuizDisplay {
+    data object Loading : QuizDisplay
+    data object Finished : QuizDisplay
+    data class Question(val wordId: String) : QuizDisplay
+    data class Detail(val session: DetailSession) : QuizDisplay
+}
+
+private fun quizTransitionForward(from: QuizDisplay, to: QuizDisplay): Boolean = when {
+    from is QuizDisplay.Question && to is QuizDisplay.Detail -> true
+    from is QuizDisplay.Detail && to is QuizDisplay.Question -> {
+        // 斩/继续到下一词：前进；历史释义返回当前题：后退
+        from.session.isHistory || from.session.word.id != to.wordId
+    }
+    from is QuizDisplay.Question && to is QuizDisplay.Question -> true
+    from is QuizDisplay.Detail && to is QuizDisplay.Detail -> true
+    to is QuizDisplay.Finished -> true
+    else -> true
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -825,162 +1128,249 @@ private fun QuizQuestionPane(
     onBack: () -> Unit
 ) {
     val q = vm.question
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    val summary = vm.previousSummary
-                    if (summary.isNotBlank() && vm.previousWord != null) {
-                        Text(
-                            summary,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = Accent,
-                            modifier = Modifier.clickable { vm.openPreviousDetail() }
-                        )
-                    } else {
-                        Text(
-                            "刷词 · $packId",
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg)
-            )
-        },
-        containerColor = Bg,
-        bottomBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Bg)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BottomAction(Icons.Default.Bolt, "斩") { vm.markEasy() }
-                BottomAction(Icons.AutoMirrored.Filled.VolumeUp, "例句") { vm.playSentenceAudio() }
-            }
-        }
-    ) { padding ->
-        when {
-            vm.finished -> Column(
-                Modifier.padding(padding).fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("本轮刷完了", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "已斩词保留；其余已重置为未看过",
-                    color = Color.Gray,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onBack) { Text("返回词库") }
-            }
-
-            q == null -> Box(
-                Modifier.padding(padding).fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) { Text("加载中…") }
-
-            else -> {
-                val layout = remember(q.word.lemma) { quizLayoutForLemma(q.word.lemma) }
-                Column(
-                    Modifier
-                        .padding(padding)
-                        .padding(horizontal = 12.dp)
-                        .fillMaxSize()
-                ) {
-                    LinearProgressIndicator(
-                        progress = { vm.progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(6.dp)),
-                        color = Accent
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    AsyncImage(
-                        model = q.imageFile,
-                        contentDescription = "词义配图",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(layout.imageWeight)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    SelectionContainer {
-                        Text(
-                            q.word.lemma,
-                            fontSize = layout.lemmaSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = (layout.lemmaSp + 4).sp,
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            maxLines = layout.lemmaMaxLines,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { vm.playWordAudio() },
-                            modifier = Modifier.size(layout.ipaIconDp.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "单词发音")
-                        }
-                        Text(
-                            "/${q.word.ipa}/",
-                            color = Color.Gray,
-                            fontSize = layout.metaSp.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    // Quiz: German example only (ZH/EN after correct → detail). Wrap fully, no clip.
-                    if (q.word.exampleDe.isNotBlank()) {
-                        SelectionContainer {
-                            Text(
-                                q.word.exampleDe,
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
-                                color = Color.DarkGray,
-                                fontSize = layout.exampleSp.sp,
-                                lineHeight = (layout.exampleSp + 4).sp,
-                                softWrap = true
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    OptionGridCompact(
-                        options = q.options.map { it.label },
-                        wrongIndices = vm.wrongIndices,
-                        onSelect = { vm.selectOption(it) },
-                        optionTextSp = layout.optionSp,
-                        modifier = Modifier
-                            .weight(layout.optionsWeight)
-                            .fillMaxWidth()
+    AppAtmosphere {
+        Scaffold(
+            containerColor = Color.Transparent,
+            bottomBar = {
+                if (!vm.finished) {
+                    DetailDiagonalActionBar(
+                        isEasy = false,
+                        onEasy = { vm.markEasy() },
+                        onUnchop = null,
+                        continueLabel = "例句",
+                        continueIcon = Icons.AutoMirrored.Filled.VolumeUp,
+                        onContinue = { vm.playSentenceAudio() }
                     )
                 }
             }
+        ) { padding ->
+            when {
+                vm.finished -> Column(
+                    Modifier.padding(padding).fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "本轮刷完了",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AppColors.Ink
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "已斩词保留；其余已重置为未看过",
+                        color = AppColors.InkMuted,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onBack,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AppColors.Teal,
+                            contentColor = Color.White
+                        ),
+                        shape = AppShape.Pill
+                    ) { Text("返回词库") }
+                }
+
+                q == null -> Box(
+                    Modifier.padding(padding).fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("加载中…", color = AppColors.InkMuted)
+                }
+
+                else -> {
+                    val layout = remember(q.word.lemma) { quizLayoutForLemma(q.word.lemma) }
+                    Column(
+                        Modifier
+                            .padding(padding)
+                            .padding(horizontal = 14.dp)
+                            .fillMaxSize()
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .softCard(radius = 18.dp, elevation = 3.dp)
+                                    .clickable(onClick = onBack),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = AppColors.Ink,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            val summary = vm.previousSummary
+                            val chipText = if (summary.isNotBlank() && vm.previousWord != null) {
+                                summary
+                            } else {
+                                "刷词 · $packId"
+                            }
+                            Text(
+                                chipText,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = AppColors.InkMuted,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .softCard(radius = 999.dp, elevation = 2.dp)
+                                    .then(
+                                        if (vm.previousWord != null) {
+                                            Modifier.clickable { vm.openPreviousDetail() }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { vm.progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(AppShape.Pill),
+                            color = AppColors.Teal,
+                            trackColor = AppColors.BarGhost
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        AsyncImage(
+                            model = q.imageFile,
+                            contentDescription = "词义配图",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(layout.imageWeight)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AppColors.Surface)
+                                .border(1.dp, AppColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SelectionContainer {
+                            Text(
+                                q.word.lemma,
+                                fontSize = layout.lemmaSp.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = (layout.lemmaSp + 4).sp,
+                                color = AppColors.Ink,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                                maxLines = layout.lemmaMaxLines,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(layout.ipaIconDp.dp)
+                                    .clip(CircleShape)
+                                    .background(AppColors.TealSoft)
+                                    .clickable { vm.playWordAudio() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = "单词发音",
+                                    tint = AppColors.Teal,
+                                    modifier = Modifier.size((layout.ipaIconDp * 0.55f).dp)
+                                )
+                            }
+                        }
+                        if (q.word.exampleDe.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            QuizExampleCard(
+                                exampleDe = q.word.exampleDe,
+                                exampleSp = layout.exampleSp,
+                                onPlay = { vm.playSentenceAudio() }
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OptionGridCompact(
+                            options = q.options.map { it.label },
+                            wrongIndices = vm.wrongIndices,
+                            correctIndex = vm.correctHighlightIndex,
+                            onSelect = { vm.selectOption(it) },
+                            optionTextSp = layout.optionSp,
+                            modifier = Modifier
+                                .weight(layout.optionsWeight)
+                                .fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuizExampleCard(
+    exampleDe: String,
+    exampleSp: Int,
+    onPlay: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .border(1.dp, AppColors.Teal, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(AppColors.Surface)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(AppColors.TealSoft)
+                    .clickable(onClick = onPlay),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "听例句",
+                    tint = AppColors.Teal,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                "例句",
+                color = AppColors.Teal,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                letterSpacing = 0.6.sp
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        SelectionContainer(Modifier.fillMaxWidth()) {
+            Text(
+                exampleDe,
+                fontSize = (exampleSp + 4).sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = (exampleSp + 8).sp,
+                color = AppColors.Ink,
+                softWrap = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -1059,21 +1449,6 @@ private class DiagonalCutRightShape(private val skewPx: Float) : Shape {
     }
 }
 
-@Composable
-private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .width(72.dp)
-            .pressableScale(onClick = onClick)
-            .padding(vertical = 4.dp)
-    ) {
-        Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp), tint = Color(0xFF333333))
-        Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 12.sp, color = Color(0xFF333333))
-    }
-}
-
 /**
  * Left small 斩 + right wide 继续; parallel / cuts.
  * [gap] is the *visible* seam width. Boxes overlap by skew so the diagonal
@@ -1086,6 +1461,7 @@ private fun DetailDiagonalActionBar(
     onUnchop: (() -> Unit)?,
     continueLabel: String,
     onContinue: () -> Unit,
+    continueIcon: ImageVector? = null,
     skew: Dp = 18.dp,
     gap: Dp = 10.dp,
     barHeight: Dp = 52.dp
@@ -1099,7 +1475,7 @@ private fun DetailDiagonalActionBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.96f))
+            .background(AppColors.MistTop.copy(alpha = 0.96f))
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
@@ -1120,16 +1496,27 @@ private fun DetailDiagonalActionBar(
                     .width(rightW)
                     .fillMaxHeight()
                     .clip(rightShape)
-                    .background(Accent)
+                    .background(AppColors.Teal)
                     .pressableScale(onClick = onContinue),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    continueLabel,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (continueIcon != null) {
+                        Icon(
+                            continueIcon,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        continueLabel,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                }
             }
             Box(
                 Modifier
@@ -1137,7 +1524,7 @@ private fun DetailDiagonalActionBar(
                     .width(leftW)
                     .fillMaxHeight()
                     .clip(leftShape)
-                    .background(Color(0xFF3A4A5C))
+                    .background(AppColors.Ink)
                     .pressableScale {
                         if (isEasy && onUnchop != null) onUnchop() else onEasy()
                     },
@@ -1156,7 +1543,7 @@ private fun DetailDiagonalActionBar(
                         Icon(
                             Icons.Default.Bolt,
                             contentDescription = null,
-                            tint = Color(0xFFFFD54F),
+                            tint = Color(0xFFF0C14A),
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(2.dp))
@@ -1231,29 +1618,36 @@ private fun OptionGridCompact(
     wrongIndices: Set<Int>,
     onSelect: (Int) -> Unit,
     optionTextSp: Int = 12,
+    correctIndex: Int? = null,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         options.chunked(2).forEachIndexed { rowIndex, row ->
             Row(
                 Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 row.forEachIndexed { colIndex, text ->
                     val i = rowIndex * 2 + colIndex
                     val wrong = i in wrongIndices
+                    val correct = correctIndex != null && i == correctIndex
+                    val bg = when {
+                        correct -> AppColors.TealSoft
+                        wrong -> WrongRed
+                        else -> AppColors.Surface
+                    }
+                    val fg = when {
+                        correct -> AppColors.Teal
+                        wrong -> WrongText
+                        else -> AppColors.Ink
+                    }
                     Box(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .pressableScale(enabled = !wrong) { onSelect(i) }
+                            .pressableScale(enabled = !wrong && correctIndex == null) { onSelect(i) }
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (wrong) WrongRed else CardBlue)
-                            .border(
-                                1.dp,
-                                if (wrong) Color(0xFFE57373) else Color(0xFFB7D3EA),
-                                RoundedCornerShape(12.dp)
-                            )
+                            .background(bg)
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1262,10 +1656,11 @@ private fun OptionGridCompact(
                             textAlign = TextAlign.Center,
                             fontSize = optionTextSp.sp,
                             lineHeight = (optionTextSp + 3).sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 4,
                             softWrap = true,
                             overflow = TextOverflow.Ellipsis,
-                            color = if (wrong) Color(0xFFB71C1C) else Color.Black
+                            color = fg
                         )
                     }
                 }
@@ -1362,202 +1757,278 @@ fun WordDetailScreen(
 
     BackHandler(enabled = editing) { cancelEdit() }
 
-    Scaffold(
-        containerColor = Bg,
-        topBar = {
-            if (onSaveEdit != null) {
-                TopAppBar(
-                    title = { Text(if (editing) "编辑单词" else "释义") },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            if (editing) cancelEdit() else onBack()
-                        }) {
-                            Icon(
-                                if (editing) Icons.Default.Close
-                                else Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = if (editing) "取消编辑" else "返回"
+    AppAtmosphere {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                if (onSaveEdit != null) {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                if (editing) "编辑单词" else "释义",
+                                fontWeight = FontWeight.Bold,
+                                color = AppColors.Ink
                             )
-                        }
-                    },
-                    actions = {
-                        if (editing) {
-                            IconButton(onClick = { commitEdit() }) {
-                                Icon(Icons.Default.Check, contentDescription = "保存", tint = Accent)
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = {
+                                if (editing) cancelEdit() else onBack()
+                            }) {
+                                Icon(
+                                    if (editing) Icons.Default.Close
+                                    else Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = if (editing) "取消编辑" else "返回",
+                                    tint = AppColors.Ink
+                                )
                             }
-                        } else {
-                            IconButton(onClick = { beginEdit() }) {
-                                Icon(Icons.Default.Edit, contentDescription = "编辑")
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg)
-                )
-            }
-        },
-        bottomBar = {
-            if (!editing) {
-                DetailDiagonalActionBar(
-                    isEasy = isEasy,
-                    onEasy = onEasy,
-                    onUnchop = onUnchop,
-                    continueLabel = continueLabel,
-                    onContinue = onContinue
-                )
-            } else {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Bg)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TextButton(
-                        onClick = { cancelEdit() },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("取消") }
-                    Button(
-                        onClick = { commitEdit() },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("保存") }
-                }
-            }
-        }
-    ) { padding ->
-        Column(
-            Modifier
-                .padding(padding)
-                .padding(horizontal = 16.dp)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-        ) {
-            if (progressFraction != null && !editing) {
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(6.dp)),
-                    color = Accent
-                )
-                Spacer(Modifier.height(8.dp))
-            } else {
-                Spacer(Modifier.height(8.dp))
-            }
-
-            if (editing) {
-                saveError?.let {
-                    Text(it, color = Color.Red, fontSize = 13.sp)
-                    Spacer(Modifier.height(8.dp))
-                }
-                EditField("词条 (lemma)", draftLemma) { draftLemma = it }
-                EditField("音标 (ipa)", draftIpa) { draftIpa = it }
-                EditField("词性 (pos)", draftPos) { draftPos = it }
-                EditField("中文释义", draftDefZh, singleLine = false) { draftDefZh = it }
-                EditField("完整中文释义", draftDefZhFull, singleLine = false) { draftDefZhFull = it }
-                EditField("英文释义", draftDefEn, singleLine = false) { draftDefEn = it }
-                EditField("例句 (德)", draftExampleDe, singleLine = false) { draftExampleDe = it }
-                EditField("例句 (中)", draftExampleZh, singleLine = false) { draftExampleZh = it }
-                EditField("例句 (英)", draftExampleEn, singleLine = false) { draftExampleEn = it }
-                Spacer(Modifier.height(24.dp))
-            } else {
-                val lemmaStyle = remember(word.lemma) { detailLemmaStyle(word.lemma) }
-                SelectionContainer {
-                    Text(
-                        word.lemma,
-                        fontSize = lemmaStyle.fontSp.sp,
-                        lineHeight = lemmaStyle.lineSp.sp,
-                        fontWeight = FontWeight.Bold,
-                        softWrap = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onPlayWord) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "发音")
-                    }
-                    Text(
-                        "/${word.ipa}/",
-                        color = Color.Gray,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(word.level, color = Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-                SelectionContainer {
-                    Text(
-                        word.detailDefLine,
-                        fontSize = 16.sp,
-                        lineHeight = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        softWrap = true
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                if (imageFile != null) {
-                    AsyncImage(
-                        model = imageFile,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 180.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("例句", fontWeight = FontWeight.Bold, color = Accent)
-                        Spacer(Modifier.height(8.dp))
-                        if (word.exampleDe.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                IconButton(onClick = onPlaySentence, modifier = Modifier.size(32.dp)) {
+                        },
+                        actions = {
+                            if (editing) {
+                                IconButton(onClick = { commitEdit() }) {
                                     Icon(
-                                        Icons.AutoMirrored.Filled.VolumeUp,
-                                        contentDescription = "例句发音",
-                                        modifier = Modifier.size(18.dp)
+                                        Icons.Default.Check,
+                                        contentDescription = "保存",
+                                        tint = AppColors.Teal
                                     )
                                 }
-                                SelectionContainer {
-                                    Column {
-                                        Text(word.exampleDe, fontSize = 15.sp, softWrap = true)
-                                        val zh = word.exampleZhDisplay
-                                        if (zh.isNotBlank()) {
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                zh,
-                                                color = Color(0xFF555555),
-                                                fontSize = 14.sp,
-                                                softWrap = true
-                                            )
-                                        }
-                                        if (word.exampleEn.isNotBlank()) {
-                                            Spacer(Modifier.height(2.dp))
-                                            Text(
-                                                word.exampleEn,
-                                                color = Color(0xFF777777),
-                                                fontSize = 13.sp,
-                                                softWrap = true
-                                            )
-                                        }
+                            } else {
+                                IconButton(onClick = { beginEdit() }) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "编辑",
+                                        tint = AppColors.Teal
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                    )
+                }
+            },
+            bottomBar = {
+                if (!editing) {
+                    DetailDiagonalActionBar(
+                        isEasy = isEasy,
+                        onEasy = onEasy,
+                        onUnchop = onUnchop,
+                        continueLabel = continueLabel,
+                        onContinue = onContinue
+                    )
+                } else {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TextButton(
+                            onClick = { cancelEdit() },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("取消", color = AppColors.InkMuted) }
+                        Button(
+                            onClick = { commitEdit() },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AppColors.Teal,
+                                contentColor = Color.White
+                            ),
+                            shape = AppShape.Pill
+                        ) { Text("保存") }
+                    }
+                }
+            }
+        ) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .padding(horizontal = 16.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (progressFraction != null && !editing) {
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(AppShape.Pill),
+                        color = AppColors.Teal,
+                        trackColor = AppColors.BarGhost
+                    )
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (editing) {
+                    saveError?.let {
+                        Text(it, color = AppColors.Danger, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    EditField("词条 (lemma)", draftLemma) { draftLemma = it }
+                    EditField("音标 (ipa)", draftIpa) { draftIpa = it }
+                    EditField("词性 (pos)", draftPos) { draftPos = it }
+                    EditField("中文释义", draftDefZh, singleLine = false) { draftDefZh = it }
+                    EditField("完整中文释义", draftDefZhFull, singleLine = false) { draftDefZhFull = it }
+                    EditField("英文释义", draftDefEn, singleLine = false) { draftDefEn = it }
+                    EditField("例句 (德)", draftExampleDe, singleLine = false) { draftExampleDe = it }
+                    EditField("例句 (中)", draftExampleZh, singleLine = false) { draftExampleZh = it }
+                    EditField("例句 (英)", draftExampleEn, singleLine = false) { draftExampleEn = it }
+                    Spacer(Modifier.height(24.dp))
+                } else {
+                    val lemmaStyle = remember(word.lemma) { detailLemmaStyle(word.lemma) }
+                    SelectionContainer {
+                        Text(
+                            word.lemma,
+                            fontSize = lemmaStyle.fontSp.sp,
+                            lineHeight = lemmaStyle.lineSp.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AppColors.Ink,
+                            softWrap = true,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(AppColors.TealSoft)
+                                .clickable(onClick = onPlayWord),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "发音",
+                                tint = AppColors.Teal,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "/${word.ipa}/",
+                            color = AppColors.InkMuted,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            word.level.uppercase(),
+                            color = AppColors.Teal,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clip(AppShape.Pill)
+                                .background(AppColors.TealSoft)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer {
+                        Text(
+                            word.detailDefLine,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppColors.Ink,
+                            softWrap = true,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (imageFile != null) {
+                        AsyncImage(
+                            model = imageFile,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.dp, AppColors.SurfaceBorder, RoundedCornerShape(12.dp))
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .softCard(radius = 18.dp, elevation = 4.dp)
+                            .padding(14.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "例句",
+                                fontWeight = FontWeight.Bold,
+                                color = AppColors.Teal,
+                                fontSize = 12.sp,
+                                letterSpacing = 0.6.sp
+                            )
+                            if (word.exampleDe.isNotBlank()) {
+                                Text(
+                                    "播放",
+                                    color = AppColors.Teal,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier
+                                        .clip(AppShape.Pill)
+                                        .background(AppColors.TealSoft)
+                                        .clickable(onClick = onPlaySentence)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (word.exampleDe.isNotBlank()) {
+                            SelectionContainer {
+                                Column {
+                                    Text(
+                                        word.exampleDe,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppColors.Ink,
+                                        softWrap = true
+                                    )
+                                    val zh = word.exampleZhDisplay
+                                    if (zh.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            zh,
+                                            color = AppColors.InkMuted,
+                                            fontSize = 13.sp,
+                                            softWrap = true
+                                        )
+                                    }
+                                    if (word.exampleEn.isNotBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            word.exampleEn,
+                                            color = AppColors.InkMuted,
+                                            fontSize = 13.sp,
+                                            softWrap = true
+                                        )
                                     }
                                 }
                             }
                         } else {
-                            Text("暂无例句", color = Color.Gray)
+                            Text("暂无例句", color = AppColors.InkMuted)
                         }
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }

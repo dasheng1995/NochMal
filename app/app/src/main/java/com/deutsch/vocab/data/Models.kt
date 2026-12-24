@@ -69,7 +69,16 @@ data class Word(
     private val quizPosTag: String
         get() = when (pos.trim().lowercase()) {
             "der", "die", "das", "n", "noun", "subst" -> "N"
-            else -> pos.trim()
+            "verb", "v", "vt", "vi" -> "V"
+            "adj", "adjektiv", "adjective" -> "Adj"
+            "adv", "adverb" -> "Adv"
+            "prep", "präp", "prap", "preposition" -> "Präp"
+            "conj", "konj", "conjunction" -> "Konj"
+            "pron", "pronoun" -> "Pron"
+            "part", "particle" -> "Part"
+            "num", "number" -> "Num"
+            "interj", "intj" -> "Intj"
+            else -> pos.trim().replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         }
 
     /** Each option: Chinese (≤2 senses) + English on two lines. */

@@ -42,5 +42,8 @@ fun Modifier.pressableScale(
         )
 }
 
-val FastTween = tween<Float>(durationMillis = 220)
-val FastOffsetTween = tween<IntOffset>(durationMillis = 220)
+/** Shared page-switch timing (quiz / detail / tabs). Keep flashes in sync with this. */
+const val PageAnimMs = 200
+
+val FastTween = tween<Float>(durationMillis = PageAnimMs)
+val FastOffsetTween = tween<IntOffset>(durationMillis = PageAnimMs)

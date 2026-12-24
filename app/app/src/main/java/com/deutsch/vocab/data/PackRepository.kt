@@ -9,13 +9,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipInputStream
 
-class PackRepository(private val context: Context) {
+class PackRepository(context: Context) {
+
+    private val appContext = context.applicationContext
 
     private val packsRoot: File
-        get() = File(context.filesDir, "packs").also { it.mkdirs() }
+        get() = File(appContext.filesDir, "packs").also { it.mkdirs() }
 
     private val progressRoot: File
-        get() = File(context.filesDir, "progress").also { it.mkdirs() }
+        get() = File(appContext.filesDir, "progress").also { it.mkdirs() }
 
     init {
         migrateLegacyLevelPacks()
@@ -55,6 +57,8 @@ class PackRepository(private val context: Context) {
             if (oldProg.exists() && !newProg.exists()) {
                 oldProg.renameTo(newProg)
             }
+            invalidatePack(packId)
+            invalidatePack(level)
         }
     }
 
@@ -68,26 +72,31 @@ class PackRepository(private val context: Context) {
     }
 
     fun listDeckInfos(): List<DeckInfo> {
-        return listInstalledPackIds().mapNotNull { packId ->
-            val words = loadWords(packId)
-            if (words.isEmpty() && loadManifest(packId) == null) return@mapNotNull null
-            val progress = loadAllProgress(packId)
-            val counts = countStatuses(words, progress)
-            val manifest = loadManifest(packId)
-            DeckInfo(
-                packId = packId,
-                level = manifest?.level?.ifBlank { null } ?: packId,
-                title = manifest?.title?.ifBlank { null } ?: packId,
-                installed = true,
-                wordCount = words.size,
-                easy = counts.easy,
-                unseen = counts.unseen,
-                learning = counts.learning,
-                highError = counts.highError,
-                round = currentRound(words, progress)
+        return listInstalledPackIds().mapNotNull { packId -> deckInfo(packId) }
+            .sortedWith(
+                compareBy<DeckInfo> { levelSortKey(it.level) }.thenBy { it.title.lowercase() }
             )
-        }.sortedWith(
-            compareBy<DeckInfo> { levelSortKey(it.level) }.thenBy { it.title.lowercase() }
+    }
+
+    /** Stats for a single pack — does not scan sibling packs. */
+    fun deckInfo(packId: String): DeckInfo? {
+        val id = sanitizePackId(packId)
+        val manifest = loadManifest(id) ?: return null
+        val words = loadWords(id)
+        if (words.isEmpty()) return null
+        val progress = loadAllProgress(id)
+        val counts = countStatuses(words, progress)
+        return DeckInfo(
+            packId = id,
+            level = manifest.level.ifBlank { id },
+            title = manifest.title.ifBlank { id },
+            installed = true,
+            wordCount = words.size,
+            easy = counts.easy,
+            unseen = counts.unseen,
+            learning = counts.learning,
+            highError = counts.highError,
+            round = currentRound(words, progress)
         )
     }
 
@@ -102,15 +111,15 @@ class PackRepository(private val context: Context) {
     }
 
     fun importPack(uri: Uri): Result<PackManifest> = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val tmp = File(context.cacheDir, "import_tmp.deword")
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            val tmp = File(appContext.cacheDir, "import_tmp.deword")
             FileOutputStream(tmp).use { out -> input.copyTo(out) }
             importPackFile(tmp)
         } ?: error("无法打开文件")
     }
 
     fun importPackFile(file: File): PackManifest {
-        val staging = File(context.cacheDir, "pack_staging").also {
+        val staging = File(appContext.cacheDir, "pack_staging").also {
             if (it.exists()) it.deleteRecursively()
             it.mkdirs()
         }
@@ -139,7 +148,6 @@ class PackRepository(private val context: Context) {
         val packId = sanitizePackId(
             manifest.packId.ifBlank { "pack_${manifest.level.lowercase()}" }
         )
-        // Persist sanitized id into staged manifest so reload is consistent.
         run {
             val obj = JSONObject(manifestFile.readText(Charsets.UTF_8))
             obj.put("pack_id", packId)
@@ -150,8 +158,8 @@ class PackRepository(private val context: Context) {
         if (target.exists()) target.deleteRecursively()
         staging.copyRecursively(target, overwrite = true)
         staging.deleteRecursively()
+        invalidatePack(packId)
 
-        // Keep progress for this packId only; seed missing word ids.
         val words = loadWords(packId)
         val progress = loadAllProgress(packId).toMutableMap()
         val keepIds = words.map { it.id }.toSet()
@@ -169,23 +177,42 @@ class PackRepository(private val context: Context) {
         val id = sanitizePackId(packId)
         File(packsRoot, id).deleteRecursively()
         File(progressRoot, "$id.json").delete()
+        invalidatePack(id)
     }
 
     fun loadManifest(packId: String): PackManifest? {
-        val f = File(File(packsRoot, sanitizePackId(packId)), "manifest.json")
-        if (!f.exists()) return null
-        return parseManifest(JSONObject(f.readText(Charsets.UTF_8)))
+        val id = sanitizePackId(packId)
+        synchronized(cacheLock) {
+            if (manifestCache.containsKey(id)) return manifestCache[id]
+        }
+        val f = File(File(packsRoot, id), "manifest.json")
+        val parsed = if (!f.exists()) {
+            null
+        } else {
+            runCatching { parseManifest(JSONObject(f.readText(Charsets.UTF_8))) }.getOrNull()
+        }
+        synchronized(cacheLock) { manifestCache[id] = parsed }
+        return parsed
     }
 
     fun loadWords(packId: String): List<Word> {
-        val f = File(File(packsRoot, sanitizePackId(packId)), "words.json")
-        if (!f.exists()) return emptyList()
+        val id = sanitizePackId(packId)
+        synchronized(cacheLock) {
+            wordsCache[id]?.let { return it }
+        }
+        val f = File(File(packsRoot, id), "words.json")
+        if (!f.exists()) {
+            synchronized(cacheLock) { wordsCache[id] = emptyList() }
+            return emptyList()
+        }
         val arr = JSONArray(f.readText(Charsets.UTF_8))
-        return buildList {
+        val list = buildList {
             for (i in 0 until arr.length()) {
                 add(parseWord(arr.getJSONObject(i)))
             }
         }.sortedBy { it.rank }
+        synchronized(cacheLock) { wordsCache[id] = list }
+        return list
     }
 
     fun mediaFile(packId: String, relativePath: String?): File? {
@@ -195,25 +222,40 @@ class PackRepository(private val context: Context) {
     }
 
     fun loadAllProgress(packId: String): Map<String, WordProgress> {
-        val f = File(progressRoot, "${sanitizePackId(packId)}.json")
-        if (!f.exists()) return emptyMap()
-        val obj = JSONObject(f.readText(Charsets.UTF_8))
-        val map = mutableMapOf<String, WordProgress>()
-        obj.keys().forEach { id ->
-            val o = obj.getJSONObject(id)
-            map[id] = WordProgress(
-                wordId = id,
-                status = WordStatus.fromStored(o.optString("status", WordStatus.UNSEEN.name)),
-                passCount = o.optInt("pass_count"),
-                wrongCount = o.optInt("wrong_count")
-            )
+        val id = sanitizePackId(packId)
+        synchronized(cacheLock) {
+            progressCache[id]?.let { return it }
         }
+        val f = File(progressRoot, "$id.json")
+        val map = if (!f.exists()) {
+            emptyMap()
+        } else {
+            val obj = JSONObject(f.readText(Charsets.UTF_8))
+            buildMap {
+                obj.keys().forEach { wid ->
+                    val o = obj.getJSONObject(wid)
+                    put(
+                        wid,
+                        WordProgress(
+                            wordId = wid,
+                            status = WordStatus.fromStored(o.optString("status", WordStatus.UNSEEN.name)),
+                            passCount = o.optInt("pass_count"),
+                            wrongCount = o.optInt("wrong_count")
+                        )
+                    )
+                }
+            }
+        }
+        synchronized(cacheLock) { progressCache[id] = map }
         return map
     }
 
     fun saveAllProgress(packId: String, progress: Map<String, WordProgress>) {
+        val id = sanitizePackId(packId)
+        val snapshot = progress.toMap()
+        synchronized(cacheLock) { progressCache[id] = snapshot }
         val obj = JSONObject()
-        progress.values.forEach { p ->
+        snapshot.values.forEach { p ->
             obj.put(
                 p.wordId,
                 JSONObject()
@@ -222,8 +264,7 @@ class PackRepository(private val context: Context) {
                     .put("wrong_count", p.wrongCount)
             )
         }
-        File(progressRoot, "${sanitizePackId(packId)}.json")
-            .writeText(obj.toString(), Charsets.UTF_8)
+        File(progressRoot, "$id.json").writeText(obj.toString(), Charsets.UTF_8)
     }
 
     fun updateProgress(packId: String, wordId: String, transform: (WordProgress) -> WordProgress) {
@@ -300,12 +341,13 @@ class PackRepository(private val context: Context) {
         }
         require(found) { "未找到单词 $wordId" }
         f.writeText(arr.toString(2), Charsets.UTF_8)
+        invalidateWords(id)
         return wordById(id, wordId) ?: error("保存后无法读取单词")
     }
 
     data class SearchHit(val packId: String, val level: String, val word: Word)
 
-    /** In-memory scan of installed packs; safe for per-keystroke filter. */
+    /** Uses cached words when available; prefer calling from a background thread. */
     fun searchInstalledWords(query: String, limit: Int = 80): List<SearchHit> {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return emptyList()
@@ -387,5 +429,24 @@ class PackRepository(private val context: Context) {
             if ((p?.wrongCount ?: 0) > threshold) highError++
         }
         return StatusCounts(easy, unseen, learning, highError)
+    }
+
+    private fun invalidateWords(packId: String) {
+        synchronized(cacheLock) { wordsCache.remove(packId) }
+    }
+
+    private fun invalidatePack(packId: String) {
+        synchronized(cacheLock) {
+            wordsCache.remove(packId)
+            progressCache.remove(packId)
+            manifestCache.remove(packId)
+        }
+    }
+
+    companion object {
+        private val cacheLock = Any()
+        private val wordsCache = mutableMapOf<String, List<Word>>()
+        private val progressCache = mutableMapOf<String, Map<String, WordProgress>>()
+        private val manifestCache = mutableMapOf<String, PackManifest?>()
     }
 }
