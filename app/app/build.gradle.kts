@@ -12,7 +12,7 @@ android {
         applicationId = "com.deutsch.vocab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
+        versionCode = 16
         versionName = "1.2"
     }
 

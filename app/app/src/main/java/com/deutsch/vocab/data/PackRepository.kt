@@ -355,11 +355,13 @@ class PackRepository(context: Context) {
         for (packId in listInstalledPackIds()) {
             val level = loadManifest(packId)?.level ?: packId
             for (w in loadWords(packId)) {
+                val quizPrompt = w.quiz?.prompt.orEmpty().lowercase()
                 if (
                     w.lemma.lowercase().contains(needle) ||
                     w.defZh.lowercase().contains(needle) ||
                     w.defEn.lowercase().contains(needle) ||
-                    w.ipa.lowercase().contains(needle)
+                    w.ipa.lowercase().contains(needle) ||
+                    quizPrompt.contains(needle)
                 ) {
                     out.add(SearchHit(packId, level, w))
                     if (out.size >= limit) return out

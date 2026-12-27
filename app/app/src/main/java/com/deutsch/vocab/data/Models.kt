@@ -8,6 +8,38 @@ data class WordImage(
     val queryOrPrompt: String = ""
 )
 
+/** One fill-in blank; [answers] lists acceptable spellings (case-insensitive). */
+data class QuizBlank(
+    val label: String = "",
+    val answers: List<String> = emptyList()
+)
+
+/**
+ * Optional embedded quiz on a word card.
+ * - mode=choice: [prompt] + [options] + [answerIndex]
+ * - mode=fill: [prompt] + [blanks] (type the answers)
+ */
+data class WordQuiz(
+    val type: String = "",
+    val mode: String = "choice",
+    val prompt: String = "",
+    val options: List<String> = emptyList(),
+    val answerIndex: Int = 0,
+    val blanks: List<QuizBlank> = emptyList(),
+    val explain: String = ""
+) {
+    val isFill: Boolean
+        get() = mode.equals("fill", ignoreCase = true) ||
+            (blanks.isNotEmpty() && options.size < 2)
+
+    val isValid: Boolean
+        get() = if (isFill) {
+            blanks.isNotEmpty() && blanks.all { it.answers.any { a -> a.isNotBlank() } }
+        } else {
+            options.size >= 2 && answerIndex in options.indices
+        }
+}
+
 data class Word(
     val id: String,
     val rank: Int,
@@ -24,8 +56,12 @@ data class Word(
     val exampleZh: String,
     val audioWord: String?,
     val audioSentence: String?,
-    val image: WordImage
+    val image: WordImage,
+    val quiz: WordQuiz? = null
 ) {
+    /** Stem shown on the quiz page (embedded quiz prompt, else lemma). */
+    val quizPrompt: String
+        get() = quiz?.prompt?.trim()?.takeIf { it.isNotEmpty() } ?: lemma
     private fun looksChinese(s: String): Boolean =
         s.any { it.code in 0x4E00..0x9FFF }
 
@@ -203,6 +239,60 @@ data class WordTextEdit(
     }
 }
 
+fun parseQuizBlanks(arr: org.json.JSONArray?): List<QuizBlank> {
+    if (arr == null) return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val answersArr = o.optJSONArray("answers")
+            val answers = buildList {
+                if (answersArr != null) {
+                    for (j in 0 until answersArr.length()) {
+                        val s = answersArr.optString(j).trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                } else {
+                    val single = o.optString("answer").trim()
+                    if (single.isNotEmpty()) add(single)
+                }
+            }
+            if (answers.isEmpty()) continue
+            add(
+                QuizBlank(
+                    label = o.optString("label"),
+                    answers = answers
+                )
+            )
+        }
+    }
+}
+
+fun parseWordQuiz(obj: JSONObject?): WordQuiz? {
+    if (obj == null) return null
+    val mode = obj.optString("mode").ifBlank { "choice" }
+    val optionsArr = obj.optJSONArray("options")
+    val options = buildList {
+        if (optionsArr != null) {
+            for (i in 0 until optionsArr.length()) {
+                val s = optionsArr.optString(i).trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }
+    }
+    val blanks = parseQuizBlanks(obj.optJSONArray("blanks"))
+    val answerIndex = obj.optInt("answer_index", 0)
+    val quiz = WordQuiz(
+        type = obj.optString("type"),
+        mode = mode,
+        prompt = obj.optString("prompt"),
+        options = options,
+        answerIndex = answerIndex,
+        blanks = blanks,
+        explain = obj.optString("explain")
+    )
+    return quiz.takeIf { it.isValid }
+}
+
 fun parseWord(obj: JSONObject): Word {
     val imageObj = obj.optJSONObject("image")
     return Word(
@@ -224,7 +314,8 @@ fun parseWord(obj: JSONObject): Word {
             path = imageObj?.optString("path").orEmpty(),
             source = imageObj?.optString("source").orEmpty(),
             queryOrPrompt = imageObj?.optString("query_or_prompt").orEmpty()
-        )
+        ),
+        quiz = parseWordQuiz(obj.optJSONObject("quiz"))
     )
 }
 

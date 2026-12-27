@@ -34,6 +34,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -55,6 +57,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +75,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -83,7 +88,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -1182,7 +1189,11 @@ private fun QuizQuestionPane(
                 }
 
                 else -> {
-                    val layout = remember(q.word.lemma) { quizLayoutForLemma(q.word.lemma) }
+                    val prompt = q.word.quizPrompt
+                    val isDrill = q.word.quiz?.isValid == true
+                    val layout = remember(prompt, isDrill) {
+                        quizLayoutForLemma(prompt, drillMode = isDrill)
+                    }
                     Column(
                         Modifier
                             .padding(padding)
@@ -1246,21 +1257,37 @@ private fun QuizQuestionPane(
                             trackColor = AppColors.BarGhost
                         )
                         Spacer(Modifier.height(8.dp))
-                        AsyncImage(
-                            model = q.imageFile,
-                            contentDescription = "词义配图",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(layout.imageWeight)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(AppColors.Surface)
-                                .border(1.dp, AppColors.SurfaceBorder, RoundedCornerShape(14.dp))
-                        )
-                        Spacer(Modifier.height(8.dp))
+                        if (q.imageFile != null) {
+                            AsyncImage(
+                                model = q.imageFile,
+                                contentDescription = "词义配图",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(layout.imageWeight)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(AppColors.Surface)
+                                    .border(1.dp, AppColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        if (isDrill && q.word.quiz?.type?.isNotBlank() == true) {
+                            Text(
+                                quizTypeLabel(q.word.quiz?.type.orEmpty()),
+                                fontSize = 11.sp,
+                                color = AppColors.Teal,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .clip(AppShape.Pill)
+                                    .background(AppColors.TealSoft)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
                         SelectionContainer {
                             Text(
-                                q.word.lemma,
+                                prompt,
                                 fontSize = layout.lemmaSp.sp,
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = (layout.lemmaSp + 4).sp,
@@ -1272,28 +1299,30 @@ private fun QuizQuestionPane(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(layout.ipaIconDp.dp)
-                                    .clip(CircleShape)
-                                    .background(AppColors.TealSoft)
-                                    .clickable { vm.playWordAudio() },
-                                contentAlignment = Alignment.Center
+                        if (q.audioWordFile != null) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "单词发音",
-                                    tint = AppColors.Teal,
-                                    modifier = Modifier.size((layout.ipaIconDp * 0.55f).dp)
-                                )
+                                Box(
+                                    Modifier
+                                        .size(layout.ipaIconDp.dp)
+                                        .clip(CircleShape)
+                                        .background(AppColors.TealSoft)
+                                        .clickable { vm.playWordAudio() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = "单词发音",
+                                        tint = AppColors.Teal,
+                                        modifier = Modifier.size((layout.ipaIconDp * 0.55f).dp)
+                                    )
+                                }
                             }
                         }
-                        if (q.word.exampleDe.isNotBlank()) {
+                        if (q.word.exampleDe.isNotBlank() && !isDrill) {
                             Spacer(Modifier.height(8.dp))
                             QuizExampleCard(
                                 exampleDe = q.word.exampleDe,
@@ -1302,19 +1331,134 @@ private fun QuizQuestionPane(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        OptionGridCompact(
-                            options = q.options.map { it.label },
-                            wrongIndices = vm.wrongIndices,
-                            correctIndex = vm.correctHighlightIndex,
-                            onSelect = { vm.selectOption(it) },
-                            optionTextSp = layout.optionSp,
-                            modifier = Modifier
-                                .weight(layout.optionsWeight)
-                                .fillMaxWidth()
-                        )
+                        if (q.isFill) {
+                            QuizFillPanel(
+                                wordId = q.word.id,
+                                blanks = q.word.quiz?.blanks.orEmpty(),
+                                wrongIndices = vm.fillWrongIndices,
+                                reveal = vm.fillReveal,
+                                locked = vm.correctHighlightIndex != null || vm.showDetail,
+                                onSubmit = { vm.submitFill(it) },
+                                modifier = Modifier
+                                    .weight(layout.optionsWeight)
+                                    .fillMaxWidth()
+                            )
+                        } else {
+                            OptionGridCompact(
+                                options = q.options.map { it.label },
+                                wrongIndices = vm.wrongIndices,
+                                correctIndex = vm.correctHighlightIndex,
+                                onSelect = { vm.selectOption(it) },
+                                optionTextSp = layout.optionSp,
+                                modifier = Modifier
+                                    .weight(layout.optionsWeight)
+                                    .fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuizFillPanel(
+    wordId: String,
+    blanks: List<com.deutsch.vocab.data.QuizBlank>,
+    wrongIndices: Set<Int>,
+    reveal: Boolean,
+    locked: Boolean,
+    onSubmit: (List<String>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    var drafts by remember(wordId) {
+        mutableStateOf(List(blanks.size) { "" })
+    }
+    LaunchedEffect(wordId) {
+        drafts = List(blanks.size) { "" }
+    }
+    val focusRequesters = remember(wordId, blanks.size) {
+        List(blanks.size) { FocusRequester() }
+    }
+    LaunchedEffect(wordId) {
+        if (blanks.isNotEmpty()) {
+            runCatching { focusRequesters.first().requestFocus() }
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        blanks.forEachIndexed { i, blank ->
+            val wrong = i in wrongIndices
+            OutlinedTextField(
+                value = drafts.getOrElse(i) { "" },
+                onValueChange = { v ->
+                    if (locked) return@OutlinedTextField
+                    drafts = drafts.toMutableList().also { list ->
+                        if (i < list.size) list[i] = v
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequesters[i]),
+                enabled = !locked,
+                singleLine = true,
+                label = {
+                    Text(blank.label.ifBlank { "空格 ${i + 1}" })
+                },
+                isError = wrong,
+                supportingText = if (reveal && wrong) {
+                    {
+                        Text(
+                            "答案：${blank.answers.firstOrNull().orEmpty()}",
+                            color = WrongText
+                        )
+                    }
+                } else null,
+                keyboardOptions = KeyboardOptions(
+                    imeAction = if (i == blanks.lastIndex) ImeAction.Done else ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = {
+                        if (i + 1 < focusRequesters.size) {
+                            focusRequesters[i + 1].requestFocus()
+                        }
+                    },
+                    onDone = {
+                        keyboard?.hide()
+                        if (!locked) onSubmit(drafts)
+                    }
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = if (wrong) WrongText else AppColors.Teal,
+                    unfocusedBorderColor = if (wrong) WrongText else AppColors.SurfaceBorder,
+                    errorBorderColor = WrongText,
+                    cursorColor = AppColors.Teal,
+                    focusedContainerColor = AppColors.Surface,
+                    unfocusedContainerColor = AppColors.Surface
+                )
+            )
+        }
+        Button(
+            onClick = {
+                keyboard?.hide()
+                onSubmit(drafts)
+            },
+            enabled = !locked && drafts.any { it.isNotBlank() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AppColors.Teal,
+                contentColor = Color.White
+            ),
+            shape = AppShape.Pill
+        ) {
+            Text("提交", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
     }
 }
@@ -1585,10 +1729,19 @@ private fun detailLemmaStyle(lemma: String): DetailLemmaStyle {
     }
 }
 
+private fun quizTypeLabel(type: String): String = when (type.trim().lowercase()) {
+    "meaning" -> "含义"
+    "forms" -> "变形"
+    "prep" -> "介词搭配"
+    "modal" -> "情态动词"
+    "contrast" -> "时态对照"
+    else -> type.ifBlank { "练习" }
+}
+
 /** Shrink image / fonts when lemma is long so wrapped text still fits first screen. */
-private fun quizLayoutForLemma(lemma: String): QuizLayoutMetrics {
+private fun quizLayoutForLemma(lemma: String, drillMode: Boolean = false): QuizLayoutMetrics {
     val len = lemma.length
-    return when {
+    val base = when {
         len <= 18 -> QuizLayoutMetrics(
             lemmaSp = 26, lemmaMaxLines = 2, metaSp = 12,
             exampleSp = 12, exampleMaxLines = 4, optionSp = 12,
@@ -1610,6 +1763,13 @@ private fun quizLayoutForLemma(lemma: String): QuizLayoutMetrics {
             ipaIconDp = 28, imageWeight = 0.16f, optionsWeight = 0.46f
         )
     }
+    return if (!drillMode) base
+    else base.copy(
+        lemmaMaxLines = (base.lemmaMaxLines + 1).coerceAtMost(4),
+        imageWeight = 0.01f,
+        optionsWeight = (base.optionsWeight + base.imageWeight).coerceAtMost(0.72f),
+        optionSp = (base.optionSp + 1).coerceAtMost(14)
+    )
 }
 
 @Composable
@@ -1941,6 +2101,18 @@ fun WordDetailScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = AppColors.Ink,
                             softWrap = true,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    val quizExplain = word.quiz?.explain?.trim().orEmpty()
+                    if (quizExplain.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            quizExplain,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = AppColors.InkMuted,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )

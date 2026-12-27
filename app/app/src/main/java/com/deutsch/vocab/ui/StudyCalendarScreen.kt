@@ -48,6 +48,8 @@ private val CalBg = AppColors.MistTop
 private val CalAccent = AppColors.Accent
 private val CalCell = AppColors.BarGhost
 private val CalToday = AppColors.Ink
+/** Width/height — slightly taller than square so day + metric fit. */
+private const val DayCellAspect = 0.72f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -224,7 +226,7 @@ private fun MonthGrid(
                 repeat(7) { col ->
                     val index = it * 7 + col
                     if (index < leading || day > daysInMonth) {
-                        Box(Modifier.weight(1f).aspectRatio(1f))
+                        Box(Modifier.weight(1f).aspectRatio(DayCellAspect))
                     } else {
                         val d = day
                         day++
@@ -272,24 +274,35 @@ private fun DayCell(
     }
     Box(
         modifier
-            .aspectRatio(1f)
+            .aspectRatio(DayCellAspect)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .then(
                 if (isToday) Modifier.border(1.5.dp, CalToday, RoundedCornerShape(8.dp))
                 else Modifier
-            ),
+            )
+            .padding(horizontal = 2.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
             Text(
                 if (isToday) "今" else "$day",
                 color = fg,
                 fontSize = 11.sp,
+                lineHeight = 13.sp,
                 fontWeight = if (isToday || hasData) FontWeight.SemiBold else FontWeight.Normal
             )
             if (label.isNotBlank()) {
-                Text(label, color = fg, fontSize = 9.sp, maxLines = 1)
+                Text(
+                    label,
+                    color = fg,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    maxLines = 1
+                )
             }
         }
     }

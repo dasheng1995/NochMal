@@ -31,7 +31,9 @@ data class QuizQuestion(
     val correctIndex: Int,
     val imageFile: File?,
     val audioWordFile: File?,
-    val audioSentenceFile: File?
+    val audioSentenceFile: File?,
+    /** Fill-in mode: true when word.quiz is a valid fill quiz. */
+    val isFill: Boolean = false
 )
 
 /** Detail overlay: either the just-answered word, or a previous word opened from the top chip. */
@@ -70,6 +72,12 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** Brief highlight of the correct option before opening detail. */
     var correctHighlightIndex by mutableStateOf<Int?>(null)
+        private set
+    /** Fill-in: indices of blanks that failed the last submit. */
+    var fillWrongIndices by mutableStateOf<Set<Int>>(emptySet())
+        private set
+    /** Fill-in: show canonical answers after a failed attempt (optional peek). */
+    var fillReveal by mutableStateOf(false)
         private set
     var showDetail by mutableStateOf(false)
         private set
@@ -188,6 +196,8 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
         cancelPendingCorrectOpen()
         wrongIndices = emptySet()
         correctHighlightIndex = null
+        fillWrongIndices = emptySet()
+        fillReveal = false
         showDetail = false
         detailSession = null
         if (index >= queue.size) {
@@ -199,53 +209,53 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val word = queue[index]
-        val distractors = queue
-            .filter { it.id != word.id }
-            .shuffled()
-            .take(3)
-            .map { QuizOption(it.optionLabel, it.id) }
-            .toMutableList()
-        while (distractors.size < 3) {
-            distractors.add(QuizOption("（干扰项）\n(distractor)", null))
+        val embedded = word.quiz?.takeIf { it.isValid }
+        val isFill = embedded?.isFill == true
+        val options: List<QuizOption>
+        val correctIndex: Int
+        if (embedded != null && !isFill) {
+            // Keep correct option identity via wordId; shuffle display order.
+            val paired = embedded.options.mapIndexed { i, label ->
+                QuizOption(label, if (i == embedded.answerIndex) word.id else null)
+            }.shuffled()
+            options = paired
+            correctIndex = paired.indexOfFirst { it.wordId == word.id }.coerceAtLeast(0)
+        } else if (isFill) {
+            options = emptyList()
+            correctIndex = -1
+        } else {
+            val distractors = queue
+                .filter { it.id != word.id }
+                .shuffled()
+                .take(3)
+                .map { QuizOption(it.optionLabel, it.id) }
+                .toMutableList()
+            while (distractors.size < 3) {
+                distractors.add(QuizOption("（干扰项）\n(distractor)", null))
+            }
+            options = (distractors + QuizOption(word.optionLabel, word.id)).shuffled()
+            correctIndex = options.indexOfFirst { it.wordId == word.id }.coerceAtLeast(0)
         }
-        val options = (distractors + QuizOption(word.optionLabel, word.id)).shuffled()
-        val correctIndex = options.indexOfFirst { it.wordId == word.id }.coerceAtLeast(0)
         question = QuizQuestion(
             word = word,
             options = options,
             correctIndex = correctIndex,
             imageFile = repo.mediaFile(packId, word.image.path),
             audioWordFile = repo.mediaFile(packId, word.audioWord),
-            audioSentenceFile = repo.mediaFile(packId, word.audioSentence)
+            audioSentenceFile = repo.mediaFile(packId, word.audioSentence),
+            isFill = isFill
         )
-        playWordAudio()
+        if (question?.audioWordFile != null) playWordAudio()
     }
 
     fun selectOption(i: Int) {
         if (showDetail || correctHighlightIndex != null) return
         val q = question ?: return
+        if (q.isFill) return
         if (i in wrongIndices) return
         onUserActivity()
         if (i == q.correctIndex) {
-            playAnswerSfx(correct = true)
-            // Status buckets are only Easy / Unseen / Learning; wrongs live in wrongCount.
-            repo.updateProgress(packId, q.word.id) { p ->
-                p.copy(
-                    status = WordStatus.LEARNING,
-                    passCount = p.passCount + 1
-                )
-            }
-            studyTime.recordWordToday(packId)
-            refreshProgressFraction()
-            correctHighlightIndex = i
-            val word = q.word
-            val open = Runnable {
-                pendingCorrectOpen = null
-                correctHighlightIndex = null
-                openDetailFor(word, isHistory = false)
-            }
-            pendingCorrectOpen = open
-            mainHandler.postDelayed(open, CORRECT_FLASH_MS)
+            onAnswerCorrect(q.word, highlightIndex = i)
         } else {
             playAnswerSfx(correct = false)
             wrongIndices = wrongIndices + i
@@ -254,6 +264,56 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
                 p.copy(wrongCount = p.wrongCount + 1)
             }
         }
+    }
+
+    /**
+     * Submit fill-in answers (one string per blank, same order as quiz.blanks).
+     * Wrong blanks are highlighted; correct advances like multiple-choice.
+     */
+    fun submitFill(inputs: List<String>) {
+        if (showDetail || correctHighlightIndex != null) return
+        val q = question ?: return
+        if (!q.isFill) return
+        val blanks = q.word.quiz?.blanks.orEmpty()
+        if (blanks.isEmpty()) return
+        onUserActivity()
+        val wrong = mutableSetOf<Int>()
+        blanks.forEachIndexed { i, blank ->
+            val typed = inputs.getOrNull(i).orEmpty()
+            if (!answerMatches(typed, blank.answers)) wrong.add(i)
+        }
+        if (wrong.isEmpty()) {
+            fillWrongIndices = emptySet()
+            fillReveal = false
+            onAnswerCorrect(q.word, highlightIndex = 0)
+        } else {
+            playAnswerSfx(correct = false)
+            fillWrongIndices = wrong
+            fillReveal = true
+            repo.updateProgress(packId, q.word.id) { p ->
+                p.copy(wrongCount = p.wrongCount + 1)
+            }
+        }
+    }
+
+    private fun onAnswerCorrect(word: Word, highlightIndex: Int) {
+        playAnswerSfx(correct = true)
+        repo.updateProgress(packId, word.id) { p ->
+            p.copy(
+                status = WordStatus.LEARNING,
+                passCount = p.passCount + 1
+            )
+        }
+        studyTime.recordWordToday(packId)
+        refreshProgressFraction()
+        correctHighlightIndex = highlightIndex
+        val open = Runnable {
+            pendingCorrectOpen = null
+            correctHighlightIndex = null
+            openDetailFor(word, isHistory = false)
+        }
+        pendingCorrectOpen = open
+        mainHandler.postDelayed(open, CORRECT_FLASH_MS)
     }
 
     private fun cancelPendingCorrectOpen() {
@@ -427,5 +487,20 @@ class QuizViewModel(app: Application) : AndroidViewModel(app) {
         private const val IDLE_MS = 60_000L
         /** Match [PageAnimMs] so correct flash ends as the page transition starts. */
         private const val CORRECT_FLASH_MS = 160L
+
+        /** Normalize German fill answers for forgiving compare. */
+        fun normalizeAnswer(s: String): String =
+            s.trim()
+                .lowercase()
+                .replace("ß", "ss")
+                .replace(Regex("\\s+"), " ")
+                .replace(Regex("[./|]+"), "/")
+                .trim()
+
+        fun answerMatches(typed: String, accepted: List<String>): Boolean {
+            val n = normalizeAnswer(typed)
+            if (n.isEmpty()) return false
+            return accepted.any { normalizeAnswer(it) == n }
+        }
     }
 }
