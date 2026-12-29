@@ -445,6 +445,7 @@ def build_all(data: dict) -> list[dict]:
         answer = f"{prat} / {part}"
         aux = v.get("aux") or "haben"
         zh = gloss_for(v) or ""
+        part_answers = [part] + list(v.get("partizip_ii_alt") or [])
         words.append(
             make_card(
                 wid="x",
@@ -456,7 +457,7 @@ def build_all(data: dict) -> list[dict]:
                 prompt=f"{v['infinitiv']} → 写出 Präteritum 与 Partizip II",
                 blanks=[
                     {"label": "Präteritum", "answers": [prat]},
-                    {"label": "Partizip II", "answers": [part]},
+                    {"label": "Partizip II", "answers": part_answers},
                 ],
                 explain=f"助动词 {aux}" + (f"；{zh}" if zh else ""),
                 example_de=f"正确答案：{answer}（{aux}）",
@@ -569,20 +570,27 @@ def build_all(data: dict) -> list[dict]:
 def main() -> None:
     data = json.loads(SRC.read_text(encoding="utf-8"))
     words = build_all(data)
-    # Stable shuffle so mixed types appear interleaved in study queue seeds
+    # Shuffle so study order is mixed across types (stable seed for reproducibility)
     RNG.shuffle(words)
     path = write_pack(
-        pack_id="drill_verbs_a2",
+        pack_id="drill_verbs",
         title="刷题·动词变形与介词",
-        notes="含义/介词=四选一；变形/情态=填空；无音频无配图；需 App 1.2 versionCode≥16",
+        notes="A1–B1：含义/介词=四选一；变形/情态=填空；题目乱序；无音频无配图；需 App 1.2 versionCode≥16",
         words=words,
     )
-    # type counts
+    # Also write release-friendly filename without level tag
+    release_name = OUT_DIR / "DrillVerbs-1.2.deword"
+    release_name.write_bytes(path.read_bytes())
     from collections import Counter
 
     c = Counter((w.get("quiz") or {}).get("type") for w in words)
     print(f"Wrote {len(words)} cards → {path}")
+    print(f"Also → {release_name}")
     print("by type:", dict(c))
+    # Sanity: adjacent ranks should not be fully sorted by type
+    types = [(w.get("quiz") or {}).get("type") for w in words]
+    runs = sum(1 for a, b in zip(types, types[1:]) if a == b)
+    print(f"same-type adjacent pairs: {runs}/{len(types)-1} (lower ≈ more shuffled)")
 
 
 if __name__ == "__main__":

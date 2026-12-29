@@ -4,7 +4,7 @@
 
 | 文件 | 说明 |
 |------|------|
-| `drill_verbs_a2.deword` | 425 道四选一（含义 / 变形 / 介词 / 情态） |
+| `drill_verbs.deword` / `DrillVerbs-1.2.deword` | 含义/介词四选一 + 变形/情态填空（A1–B1，乱序） |
 | 需 App | **1.2**（`versionCode` ≥ 16） |
 
 重新生成：

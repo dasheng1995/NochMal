@@ -26,13 +26,13 @@
 
 含单词/例句音频与配图，可与 NochMal 原词库并存刷词。
 
-**刷题 · 动词变形与介词**（A2）
+**刷题 · 动词变形与介词**（A1–B1）
 
 | 文件 | 内容 | 约题数 |
 |------|------|--------|
-| `DrillVerbs-A2-1.2.deword` | 含义/介词四选一；不规则变形与情态变位填空 | 425 |
+| `DrillVerbs-1.2.deword` | 含义/介词四选一；不规则变形与情态变位填空（含补充词表；题目乱序） | 536 |
 
-无配图、无音频；需本包 App（支持嵌入 `quiz` 字段）。
+无配图、无音频；`pack_id=drill_verbs`（不再带 a2）。需本包 App（支持嵌入 `quiz` 字段）。若已装旧包 `DrillVerbs-A2-1.2.deword`，可并存或手动删除旧库。
 
 ### App 更新
 
@@ -65,4 +65,4 @@
 - `DasLeben-A1-1.2.deword`
 - `DasLeben-A2-1.2.deword`
 - `DasLeben-B1-1.2.deword`
-- `DrillVerbs-A2-1.2.deword`
+- `DrillVerbs-1.2.deword`
